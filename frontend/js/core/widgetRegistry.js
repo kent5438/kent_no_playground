@@ -1,22 +1,12 @@
 /**
  * 前端 Widget / Plugin 註冊與生命週期管理器
- * 讓「氣象」、「外食推薦」、「自煮食譜」與未來新增的生活模組（如高鐵時刻表、待辦清單、採買清單）
- * 都能以獨立卡片元件註冊並掛載至對應的插槽。
+ * 搭配 Tailwind CSS + Lucide Icons 自動初始化向量圖示與現代化 Toast 提示
  */
 export class WidgetRegistry {
   constructor() {
     this.widgets = new Map();
   }
 
-  /**
-   * 註冊一個獨立的 UI Widget 模組
-   * @param {Object} widgetConfig
-   * @param {string} widgetConfig.id - 模組唯一識別碼
-   * @param {string} widgetConfig.name - 模組名稱
-   * @param {string} widgetConfig.slotSelector - 掛載的 DOM 容器選擇器
-   * @param {Function} widgetConfig.mount - (containerEl, context) => Promise<void>
-   * @param {Function} [widgetConfig.refresh] - () => Promise<void>
-   */
   register(widgetConfig) {
     if (!widgetConfig || !widgetConfig.id) {
       throw new Error("Widget must have a valid id");
@@ -29,7 +19,7 @@ export class WidgetRegistry {
 
   async mountAll(context = {}) {
     const tasks = [];
-    for (const [id, widget] of this.widgets.entries()) {
+    for (const [, widget] of this.widgets.entries()) {
       if (!widget.enabled) continue;
       const container = document.querySelector(widget.slotSelector);
       if (container && typeof widget.mount === "function") {
@@ -37,12 +27,14 @@ export class WidgetRegistry {
       }
     }
     await Promise.all(tasks);
+    refreshIcons();
   }
 
   async refreshWidget(id) {
     const widget = this.widgets.get(id);
     if (widget && typeof widget.refresh === "function") {
       await widget.refresh();
+      refreshIcons();
     }
   }
 
@@ -53,14 +45,24 @@ export class WidgetRegistry {
 
 export const widgetRegistry = new WidgetRegistry();
 
+export function refreshIcons() {
+  if (window.lucide && typeof window.lucide.createIcons === "function") {
+    window.lucide.createIcons();
+  }
+}
+
 export function showToast(message, durationMs = 3200) {
   const container = document.getElementById("toast-container");
   if (!container) return;
   const el = document.createElement("div");
-  el.className = "toast";
+  el.className =
+    "toast-item flex items-center gap-2.5 px-4 py-3 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs sm:text-sm font-medium shadow-elevated border border-zinc-800 dark:border-zinc-200";
   el.textContent = message;
   container.appendChild(el);
   setTimeout(() => {
-    el.remove();
+    el.style.opacity = "0";
+    el.style.transform = "translateY(6px)";
+    el.style.transition = "all 0.2s ease";
+    setTimeout(() => el.remove(), 220);
   }, durationMs);
 }

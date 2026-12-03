@@ -17,6 +17,13 @@ def get_db():
         conn.close()
 
 
+def _ensure_column(cur: sqlite3.Cursor, table: str, column: str, definition: str) -> None:
+    """Safely add a missing column to an existing SQLite table without data loss."""
+    cols = [r["name"] for r in cur.execute(f"PRAGMA table_info({table})").fetchall()]
+    if column not in cols:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 def init_db():
     with get_db() as conn:
         cur = conn.cursor()
@@ -83,6 +90,17 @@ def init_db():
             )
         """)
 
+        # Module 3: Persistent User Ingredients Shelf (我的手邊食材清單，可隨時新增/勾選並製作食譜)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS user_ingredients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                category TEXT NOT NULL DEFAULT '其他',
+                selected INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+        """)
+
         # Module 3: Custom Ingredient-Based Recipe Generations (輸入食材產出食譜紀錄)
         cur.execute("""
             CREATE TABLE IF NOT EXISTS custom_recipe_batches (
@@ -107,7 +125,7 @@ def init_db():
             )
         """)
 
-        # Module 4: Smart Shopping List (待買清單)
+        # Module 4: Smart Shopping List (待買清單 - 不預設特定地點，支援 Google Maps 連結)
         cur.execute("""
             CREATE TABLE IF NOT EXISTS shopping_items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,7 +133,8 @@ def init_db():
                 quantity_note TEXT NOT NULL DEFAULT '',
                 category TEXT NOT NULL,
                 auto_categorized INTEGER NOT NULL DEFAULT 1,
-                location TEXT NOT NULL DEFAULT '全聯',
+                location TEXT NOT NULL DEFAULT '',
+                google_maps_url TEXT NOT NULL DEFAULT '',
                 urgency TEXT NOT NULL DEFAULT 'normal',
                 urgency_rank INTEGER NOT NULL DEFAULT 2,
                 source_recipe TEXT NOT NULL DEFAULT '',
@@ -131,7 +150,8 @@ def init_db():
                 name TEXT NOT NULL,
                 quantity_note TEXT NOT NULL DEFAULT '',
                 category TEXT NOT NULL,
-                location TEXT NOT NULL DEFAULT '全聯',
+                location TEXT NOT NULL DEFAULT '',
+                google_maps_url TEXT NOT NULL DEFAULT '',
                 urgency TEXT NOT NULL DEFAULT 'normal',
                 price REAL,
                 purchased_date TEXT NOT NULL,
@@ -139,17 +159,23 @@ def init_db():
             )
         """)
 
-        # Module 4: Custom & Remembered Shopping Locations (自訂地點清單與記憶功能)
+        # Module 4: Custom & Remembered Shopping Locations (自訂地點清單與記憶功能 + Google Maps 連結)
         cur.execute("""
             CREATE TABLE IF NOT EXISTS shopping_locations (
                 name TEXT PRIMARY KEY,
                 is_online INTEGER NOT NULL DEFAULT 0,
                 search_url_template TEXT NOT NULL DEFAULT '',
+                google_maps_url TEXT NOT NULL DEFAULT '',
                 is_pinned INTEGER NOT NULL DEFAULT 1,
                 usage_count INTEGER NOT NULL DEFAULT 1,
                 last_used_at TEXT NOT NULL
             )
         """)
+
+        # 自動升級舊版資料庫欄位，確保既有資料完整保留
+        _ensure_column(cur, "shopping_items", "google_maps_url", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(cur, "shopping_history", "google_maps_url", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(cur, "shopping_locations", "google_maps_url", "TEXT NOT NULL DEFAULT ''")
 
         # Initialize default settings if missing
         now = datetime.now().isoformat()

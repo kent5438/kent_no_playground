@@ -1,10 +1,7 @@
 /**
- * 模組 1：中央氣象署 (CWA) 天氣預報 UI 卡片元件
- * - 支援未來 24-48 小時逐時預報 & 未來 7 天每週預報切換
- * - 支援台灣縣市與鄉鎮區即時下拉選單切換與搜尋過濾 (預設：新竹縣竹東鎮)
- * - 偏好設定同步儲存於 LocalStorage 與後端 SQLite 資料庫
+ * 模組 1：中央氣象署 (CWA) 天氣預報 UI 元件（Tailwind CSS + Lucide Icons）
  */
-import { showToast } from "../core/widgetRegistry.js";
+import { showToast, refreshIcons } from "../core/widgetRegistry.js";
 
 let currentContainer = null;
 let currentContext = null;
@@ -14,7 +11,7 @@ let weatherData = null;
 export const WeatherWidget = {
   id: "weather",
   name: "中央氣象署 (CWA) 天氣預報",
-  description: "逐時 (24-48hr) 與每週 (7天) 氣溫、降雨機率/降雨量 (mm)、風速/風向預報",
+  description: "逐時 (36hr) 與每週 (7天) 氣溫、降雨機率/雨量、風速/風向即時預報",
   slotSelector: "#widget-slot-top",
 
   async mount(container, context) {
@@ -41,7 +38,7 @@ export const WeatherWidget = {
     if (!currentContainer || !weatherData) return;
     const loc = weatherData.location;
     const cur = weatherData.current;
-    const locationsMap = currentContext?.locations || { "新竹縣": [{ town: "竹東鎮", lat: 24.7376, lng: 121.0887 }] };
+    const locationsMap = currentContext?.locations || { 新竹縣: [{ town: "竹東鎮", lat: 24.7376, lng: 121.0887 }] };
     const counties = Object.keys(locationsMap);
     const townsForCounty = locationsMap[loc.county] || [{ town: loc.town }];
 
@@ -54,138 +51,153 @@ export const WeatherWidget = {
       .join("");
 
     const updatedTimeStr = weatherData.updated_at
-      ? new Date(weatherData.updated_at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      ? new Date(weatherData.updated_at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })
       : "";
 
     currentContainer.innerHTML = `
-      <article class="widget-card">
-        <div class="widget-header">
-          <div class="widget-title-group">
-            <span class="widget-icon">🌤️</span>
-            <div>
-              <h2 class="widget-title">中央氣象署（CWA）即時與未來天氣預報</h2>
-              <p class="widget-subtitle">目前設定地點：<strong>${loc.full_name}</strong> • 每日自動排程更新</p>
+      <article class="ui-card">
+        <div class="ui-card-header">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 border border-sky-200/70 dark:border-sky-900 flex items-center justify-center shrink-0">
+              <i data-lucide="cloud-sun" class="w-4 h-4"></i>
+            </div>
+            <div class="min-w-0">
+              <h2 class="text-sm sm:text-base font-bold tracking-tight truncate">中央氣象署天氣預報</h2>
+              <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate">${loc.full_name} • 即時與未來天氣</p>
             </div>
           </div>
 
-          <div class="widget-controls">
-            <select id="weather-quick-county" class="form-control" style="width: auto; padding: 5px 10px; font-size: 0.84rem;" aria-label="選擇縣市">
+          <div class="flex items-center gap-2 flex-wrap">
+            <select id="weather-quick-county" class="ui-input !w-auto !h-8 !text-xs !px-2.5" aria-label="選擇縣市">
               ${countyOptionsHtml}
             </select>
-            <select id="weather-quick-town" class="form-control" style="width: auto; padding: 5px 10px; font-size: 0.84rem;" aria-label="選擇鄉鎮市區">
+            <select id="weather-quick-town" class="ui-input !w-auto !h-8 !text-xs !px-2.5" aria-label="選擇鄉鎮市區">
               ${townOptionsHtml}
             </select>
-            <button class="btn btn-outline btn-sm" id="btn-weather-refresh" title="立即向氣象服務重新抓取">
-              🔄 手動重新整理
+            <button type="button" class="ui-btn-secondary !h-8 !px-2.5" id="btn-weather-refresh" title="重新整理天氣">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              <span class="hidden sm:inline">更新</span>
             </button>
           </div>
         </div>
 
-        <div class="widget-body">
-          <div class="weather-top-grid">
-            <!-- 左側：當前天氣摘要卡片 -->
-            <div class="weather-current-box">
+        <div class="ui-card-body">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <!-- 左側：當前天氣摘要 -->
+            <div class="lg:col-span-4 rounded-2xl bg-gradient-to-br from-slate-900 via-sky-950 to-cyan-950 text-white p-5 flex flex-col justify-between gap-4 shadow-sm">
               <div>
-                <div class="weather-loc-badge">📍 ${loc.county} ${loc.town}</div>
-                <div class="weather-main-temp" style="margin-top: 12px;">
-                  <span class="weather-big-icon">${cur.icon}</span>
+                <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/10 text-xs font-medium">
+                  <i data-lucide="map-pin" class="w-3 h-3 text-sky-300"></i>
+                  <span>${loc.county} ${loc.town}</span>
+                </div>
+
+                <div class="mt-4 flex items-center justify-between gap-3">
                   <div>
-                    <div class="weather-big-deg">${cur.temp}°C</div>
-                    <div class="weather-cond-text">${cur.condition} • ${cur.comfort}</div>
+                    <div class="text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums leading-none">${cur.temp}°C</div>
+                    <div class="mt-1.5 text-sm text-sky-100/90 font-medium">${cur.condition} • ${cur.comfort}</div>
                   </div>
+                  <div class="text-5xl leading-none select-none" aria-hidden="true">${cur.icon}</div>
                 </div>
               </div>
 
-              <div class="weather-metrics-grid">
-                <div class="weather-metric-item">
-                  <span>今日高低溫</span>
-                  <strong>${cur.min_temp}° ~ ${cur.max_temp}°C</strong>
+              <div class="grid grid-cols-2 gap-2.5 pt-3 border-t border-white/10 text-xs">
+                <div class="rounded-xl bg-white/5 px-3 py-2">
+                  <div class="text-sky-200/70 text-[11px]">今日溫度</div>
+                  <div class="font-semibold mt-0.5 tabular-nums">${cur.min_temp}° ~ ${cur.max_temp}°C</div>
                 </div>
-                <div class="weather-metric-item">
-                  <span>降雨機率 / 雨量</span>
-                  <strong>💧 ${cur.pop}% (${cur.rainfall_mm} mm)</strong>
+                <div class="rounded-xl bg-white/5 px-3 py-2">
+                  <div class="text-sky-200/70 text-[11px]">降雨機率 / 雨量</div>
+                  <div class="font-semibold mt-0.5 tabular-nums">${cur.pop}% · ${cur.rainfall_mm} mm</div>
                 </div>
-                <div class="weather-metric-item">
-                  <span>風向 / 風級</span>
-                  <strong>🧭 ${cur.wind_dir} (${cur.wind_scale})</strong>
+                <div class="rounded-xl bg-white/5 px-3 py-2">
+                  <div class="text-sky-200/70 text-[11px]">風向 / 風級</div>
+                  <div class="font-semibold mt-0.5">${cur.wind_dir} (${cur.wind_scale})</div>
                 </div>
-                <div class="weather-metric-item">
-                  <span>平均風速</span>
-                  <strong>💨 ${cur.wind_speed_ms} m/s</strong>
+                <div class="rounded-xl bg-white/5 px-3 py-2">
+                  <div class="text-sky-200/70 text-[11px]">平均風速</div>
+                  <div class="font-semibold mt-0.5 tabular-nums">${cur.wind_speed_ms} m/s</div>
                 </div>
               </div>
             </div>
 
-            <!-- 右側：逐時預報 (24-48小時) 與 每週預報 (7天) 切換區 -->
-            <div style="min-width: 0;">
-              <div class="weather-tabs-header">
-                <div class="tab-group" role="tablist">
-                  <button class="tab-btn ${activeView === "hourly" ? "active" : ""}" data-weather-tab="hourly">
-                    ⏱️ 每小時預報 (未來 36 小時)
+            <!-- 右側：逐時 / 7日預報 -->
+            <div class="lg:col-span-8 min-w-0 flex flex-col">
+              <div class="flex items-center justify-between gap-2 mb-3 flex-wrap">
+                <div class="seg-tabs" role="tablist">
+                  <button type="button" class="seg-tab ${activeView === "hourly" ? "active" : ""}" data-weather-tab="hourly">
+                    <i data-lucide="clock" class="w-3.5 h-3.5"></i>
+                    <span>未來 36 小時</span>
                   </button>
-                  <button class="tab-btn ${activeView === "weekly" ? "active" : ""}" data-weather-tab="weekly">
-                    📅 每週預報 (未來 7 天)
+                  <button type="button" class="seg-tab ${activeView === "weekly" ? "active" : ""}" data-weather-tab="weekly">
+                    <i data-lucide="calendar-days" class="w-3.5 h-3.5"></i>
+                    <span>未來 7 天</span>
                   </button>
                 </div>
-                <span class="badge badge-info">包含：氣溫 (°C) • 降雨機率/雨量 (mm) • 風速/風向</span>
+                <span class="text-[11px] text-zinc-400 dark:text-zinc-500">氣溫 · 降雨機率 · 風速風向</span>
               </div>
 
-              ${activeView === "hourly" ? this.renderHourlyHtml(weatherData.hourly) : this.renderWeeklyHtml(weatherData.weekly)}
+              <div class="flex-1">
+                ${activeView === "hourly" ? this.renderHourlyHtml(weatherData.hourly) : this.renderWeeklyHtml(weatherData.weekly)}
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="widget-footer">
+        <div class="ui-card-footer">
           <span>資料來源：${weatherData.source}</span>
-          <span>最後更新時間：${updatedTimeStr}</span>
+          <span class="tabular-nums">更新時間 ${updatedTimeStr}</span>
         </div>
       </article>
     `;
 
     this.bindEvents();
+    refreshIcons();
   },
 
   renderHourlyHtml(hourlyList = []) {
     const itemsHtml = hourlyList
       .map(
         (h) => `
-        <div class="hourly-item">
-          <span class="hourly-date-tag">${h.date_label}</span>
-          <div class="hourly-time">${h.time}</div>
-          <div class="hourly-icon" title="${h.condition}">${h.icon}</div>
-          <div class="hourly-temp">${h.temp}°C</div>
-          <div class="hourly-rain" title="預估降雨量 ${h.rainfall_mm} mm">💧 ${h.pop}% / ${h.rainfall_mm}mm</div>
-          <div class="hourly-wind">💨 ${h.wind_dir}<br/>${h.wind_speed_ms}m/s (${h.wind_scale})</div>
+        <div class="w-[100px] shrink-0 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 hover:border-sky-400/70 dark:hover:border-sky-700 p-3 text-center transition-colors">
+          <div class="text-[10px] text-zinc-400 dark:text-zinc-500">${h.date_label}</div>
+          <div class="text-xs font-semibold text-zinc-700 dark:text-zinc-300 mt-0.5 tabular-nums">${h.time}</div>
+          <div class="text-2xl my-1.5 leading-none" title="${h.condition}">${h.icon}</div>
+          <div class="text-base font-bold text-zinc-900 dark:text-zinc-50 tabular-nums">${h.temp}°</div>
+          <div class="mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-400 tabular-nums" title="預估雨量 ${h.rainfall_mm} mm">
+            ${h.pop}%
+          </div>
+          <div class="text-[10px] text-zinc-400 dark:text-zinc-500 mt-0.5 truncate" title="${h.wind_dir} ${h.wind_speed_ms}m/s">${h.wind_dir} ${h.wind_speed_ms}m/s</div>
         </div>
       `
       )
       .join("");
-    return `<div class="hourly-scroll">${itemsHtml}</div>`;
+    return `<div class="hourly-scroll flex gap-2.5 overflow-x-auto pb-2">${itemsHtml}</div>`;
   },
 
   renderWeeklyHtml(weeklyList = []) {
     const cardsHtml = weeklyList
       .map(
         (d) => `
-        <div class="weekly-card">
-          <div class="weekly-day">${d.day_name}</div>
-          <div class="weekly-date">${d.date}</div>
-          <div class="weekly-icon" title="${d.condition}">${d.icon}</div>
-          <div style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);">${d.condition}</div>
-          <div class="weekly-temps">
-            <span>${d.max_temp}°</span> / <span class="low">${d.min_temp}°C</span>
+        <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-3 text-center flex flex-col justify-between gap-1">
+          <div>
+            <div class="text-xs font-bold text-zinc-800 dark:text-zinc-200">${d.day_name}</div>
+            <div class="text-[11px] text-zinc-400 tabular-nums">${d.date}</div>
           </div>
-          <div class="hourly-rain">💧 ${d.pop}% (${d.rainfall_mm}mm)</div>
-          <div class="weekly-meta">💨 ${d.wind_summary}</div>
+          <div class="text-2xl my-1 leading-none" title="${d.condition}">${d.icon}</div>
+          <div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">${d.condition}</div>
+          <div class="text-xs font-bold tabular-nums">
+            <span class="text-zinc-900 dark:text-zinc-100">${d.max_temp}°</span>
+            <span class="text-zinc-400 font-normal">/ ${d.min_temp}°</span>
+          </div>
+          <div class="text-[11px] font-medium text-sky-600 dark:text-sky-400 tabular-nums">${d.pop}% · ${d.rainfall_mm}mm</div>
         </div>
       `
       )
       .join("");
-    return `<div class="weekly-grid">${cardsHtml}</div>`;
+    return `<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">${cardsHtml}</div>`;
   },
 
   bindEvents() {
-    // 切換每小時 / 每週分頁
     currentContainer.querySelectorAll("[data-weather-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         activeView = btn.getAttribute("data-weather-tab");
@@ -193,18 +205,17 @@ export const WeatherWidget = {
       });
     });
 
-    // 手動重新整理按鈕
     const refreshBtn = currentContainer.querySelector("#btn-weather-refresh");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", async () => {
         refreshBtn.disabled = true;
-        refreshBtn.textContent = "⏳ 更新中...";
+        refreshBtn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>更新中</span>`;
+        refreshIcons();
         await this.loadData(true);
-        showToast(`✅ 已更新 ${weatherData.location.full_name} 最新氣象預報`);
+        showToast(`已更新 ${weatherData.location.full_name} 最新氣象預報`);
       });
     }
 
-    // 快速切換縣市與鄉鎮
     const countySelect = currentContainer.querySelector("#weather-quick-county");
     const townSelect = currentContainer.querySelector("#weather-quick-town");
 
@@ -212,7 +223,11 @@ export const WeatherWidget = {
       countySelect.addEventListener("change", async () => {
         const newCounty = countySelect.value;
         const locationsMap = currentContext?.locations || {};
-        const firstTownObj = (locationsMap[newCounty] && locationsMap[newCounty][0]) || { town: "", lat: 24.7376, lng: 121.0887 };
+        const firstTownObj = (locationsMap[newCounty] && locationsMap[newCounty][0]) || {
+          town: "",
+          lat: 24.7376,
+          lng: 121.0887,
+        };
         await this.applyLocationChange(newCounty, firstTownObj.town, firstTownObj.lat, firstTownObj.lng);
       });
     }
@@ -222,7 +237,10 @@ export const WeatherWidget = {
         const county = countySelect.value;
         const newTown = townSelect.value;
         const locationsMap = currentContext?.locations || {};
-        const townObj = (locationsMap[county] || []).find((t) => t.town === newTown) || { lat: 24.7376, lng: 121.0887 };
+        const townObj = (locationsMap[county] || []).find((t) => t.town === newTown) || {
+          lat: 24.7376,
+          lng: 121.0887,
+        };
         await this.applyLocationChange(county, newTown, townObj.lat, townObj.lng);
       });
     }
@@ -245,6 +263,6 @@ export const WeatherWidget = {
     } else {
       await this.loadData(true);
     }
-    showToast(`📍 已切換地點至「${county}${town}」，並同步儲存偏好設定`);
+    showToast(`已切換地點至 ${county}${town}`);
   },
 };

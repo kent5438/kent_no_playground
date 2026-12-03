@@ -1,14 +1,13 @@
 /**
- * 模組 4：全方位智慧採買清單模組（不限品類）UI 卡片元件
- * - 通用物品新增：支援任何生活採買品項（生鮮、日用、居家、3C、零食、藥妝等），並支援從自煮食譜一鍵匯入食材
- * - 自動商品類型判斷：輸入時即時預覽規則庫自動分類，後端亦支援規則庫 + LLM 自動判斷，並支援手動隨時修改分類
- * - 自訂地點清單與記憶功能：自由輸入地點 + 自動記憶 Autocomplete 下拉快選 + 管理常用地點清單；
- *   若地點為網購平台（如 momo、蝦皮、PChome、酷澎等），自動在項目旁產生帶入該商品名稱的「快速搜尋連結」
- * - 急迫性分級與雙檢視模式：🔴 緊急（今日必買）、🟡 一般（近期購買）、🟢 不急（順路/特價再買），預設依急迫性高低排序，
- *   支援「依急迫性檢視」與「依購買地點分組檢視」一鍵切換
- * - 已購買歸檔與歷史紀錄：勾選「已購買」（可選填購入金額）後自動移至「採買歷史紀錄」，支援關鍵字搜尋與「🔄 再次購買」
+ * 模組 4：全方位智慧採買清單模組（Tailwind CSS + Lucide Icons）
+ * - 採買地點不得預設為「全聯」（表單預設空白，允許留空或自由輸入/快選）
+ * - 支援完整 Google Maps 功能：
+ *   1. 新增品項時可填入 Google Maps 分享連結或地址/地標（並附「搜地圖」快捷鍵）
+ *   2. 每個待買品項支援直接開啟 Google Maps 導航，並可隨時行內新增/修改 Google Maps 連結
+ *   3. 常用記憶地點亦支援綁定 Google Maps 連結，點擊快選自動帶入
+ *   4. 依地點分組檢視與採買歷史紀錄皆保留並顯示 Google Maps 導航按鈕
  */
-import { showToast, widgetRegistry } from "../core/widgetRegistry.js";
+import { showToast, refreshIcons } from "../core/widgetRegistry.js";
 
 let currentContainer = null;
 let shoppingData = null;
@@ -19,6 +18,7 @@ let historySearchQuery = "";
 let showLocationManager = false;
 let showRecipeImporter = false;
 let cachedTodayRecipes = [];
+let editingMapsItemId = null;
 
 // 前端即時預覽用分類規則（與後端規則庫同步）
 const CLIENT_CATEGORY_RULES = [
@@ -109,7 +109,7 @@ function predictCategoryClient(itemName) {
 }
 
 function escapeHtml(str) {
-  return String(str || "")
+  return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -119,8 +119,8 @@ function escapeHtml(str) {
 
 export const ShoppingWidget = {
   id: "shopping",
-  name: "全方位智慧採買清單模組（不限品類）",
-  description: "通用生活品項與自煮食譜一鍵匯入、規則庫/LLM自動分類、自訂地點記憶與網購快速搜尋連結、急迫性與地點雙檢視、歷史紀錄與再次購買",
+  name: "全方位智慧採買清單",
+  description: "通用生活品項自動分類、Google Maps 地點導航、網購快速搜尋連結、急迫性與地點雙檢視、歷史紀錄",
   slotSelector: "#widget-slot-extensions",
 
   async mount(container) {
@@ -145,7 +145,7 @@ export const ShoppingWidget = {
       const res = await fetch("/api/modules/recipes");
       const data = await res.json();
       cachedTodayRecipes = data?.latest?.recipes || [];
-    } catch (e) {
+    } catch {
       cachedTodayRecipes = [];
     }
   },
@@ -155,106 +155,130 @@ export const ShoppingWidget = {
     const stats = shoppingData.stats || {};
     const locations = shoppingData.locations || [];
     const categories = shoppingData.categories || [];
-    const savedDefaultLoc = localStorage.getItem("pref_shopping_location") || (locations[0]?.name || "全聯");
 
     const datalistOptions = locations
-      .map((l) => `<option value="${escapeHtml(l.name)}">${l.is_online ? "🌐 網購平台" : "🏪 實體通路"} (使用 ${l.usage_count} 次)</option>`)
+      .map(
+        (l) =>
+          `<option value="${escapeHtml(l.name)}">${l.is_online ? "網購平台" : "實體地點"}${l.google_maps_url ? " · 含 Google Maps" : ""}</option>`
+      )
       .join("");
 
     const pinnedChipsHtml = locations
-      .slice(0, 8)
+      .slice(0, 9)
       .map(
         (l) => `
-        <button type="button" class="loc-quick-chip ${l.is_online ? "is-online" : ""}" data-quick-loc="${escapeHtml(l.name)}" title="點擊快速帶入「${escapeHtml(l.name)}」">
-          ${l.is_online ? "🛍️" : "📍"} ${escapeHtml(l.name)}
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+            l.is_online
+              ? "border-orange-200 dark:border-orange-900 bg-orange-50/70 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 hover:bg-orange-100"
+              : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400"
+          }"
+          data-quick-loc="${escapeHtml(l.name)}"
+          data-quick-loc-maps="${escapeHtml(l.google_maps_url || "")}"
+          title="點擊填入「${escapeHtml(l.name)}」${l.google_maps_url ? "（同時帶入已儲存的 Google Maps）" : ""}"
+        >
+          <i data-lucide="${l.is_online ? "globe" : l.google_maps_url ? "map-pin" : "store"}" class="w-3 h-3 ${l.google_maps_url ? "text-emerald-600 dark:text-emerald-400" : ""}"></i>
+          <span>${escapeHtml(l.name)}</span>
         </button>
       `
       )
       .join("");
 
     const categoryOptionsHtml = [
-      `<option value="auto">✨ 自動判斷分類 (規則庫 / AI)</option>`,
+      `<option value="auto">自動判斷分類</option>`,
       ...categories.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`),
     ].join("");
 
     currentContainer.innerHTML = `
-      <article class="widget-card shopping-widget-card">
-        <div class="widget-header">
-          <div class="widget-title-group">
-            <span class="widget-icon">🛒</span>
-            <div>
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <h2 class="widget-title">全方位智慧採買清單模組（不限品類）</h2>
-                <span class="badge badge-danger-soft">🔴 今日必買 ${stats.urgent_count || 0}</span>
-                <span class="badge badge-info">待買總計 ${stats.pending_total || 0} 項</span>
-                <span class="badge badge-success">涵蓋 ${stats.active_locations_count || 0} 個採買地點</span>
+      <article class="ui-card">
+        <div class="ui-card-header">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-900 flex items-center justify-center shrink-0">
+              <i data-lucide="shopping-bag" class="w-4 h-4"></i>
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <h2 class="text-sm sm:text-base font-bold tracking-tight">全方位智慧採買清單</h2>
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 tabular-nums">緊急 ${stats.urgent_count || 0}</span>
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 tabular-nums">待買 ${stats.pending_total || 0}</span>
               </div>
-              <p class="widget-subtitle">
-                支援生鮮食材、日用清潔、居家百貨、3C家電、零食飲料、藥妝保健 • 自動記憶地點與網購快速搜尋連結
-              </p>
+              <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">不限品類自動分類 • 支援 Google Maps 連結/地址與網購搜尋</p>
             </div>
           </div>
 
-          <div class="widget-controls">
-            <button type="button" class="btn btn-outline btn-sm" id="btn-toggle-recipe-importer">
-              🥘 從自煮食譜一鍵匯入食材
+          <div class="flex items-center gap-2 flex-wrap">
+            <button type="button" class="ui-btn-secondary !h-8" id="btn-toggle-recipe-importer">
+              <i data-lucide="chef-hat" class="w-3.5 h-3.5"></i>
+              <span>匯入食譜食材</span>
             </button>
-            <button type="button" class="btn btn-outline btn-sm" id="btn-toggle-location-manager">
-              📍 管理常用地點 (${locations.length})
+            <button type="button" class="ui-btn-secondary !h-8" id="btn-toggle-location-manager">
+              <i data-lucide="map-pinned" class="w-3.5 h-3.5"></i>
+              <span>常用地點 (${locations.length})</span>
             </button>
           </div>
         </div>
 
-        <div class="widget-body">
-          <!-- 展開面板 1：從目前推薦的自煮食譜一鍵匯入食材 -->
-          ${showRecipeImporter ? this.renderRecipeImporterPanel(savedDefaultLoc) : ""}
-
-          <!-- 展開面板 2：管理常用地點清單與自訂網購搜尋記憶 -->
+        <div class="ui-card-body space-y-5">
+          ${showRecipeImporter ? this.renderRecipeImporterPanel() : ""}
           ${showLocationManager ? this.renderLocationManagerPanel(locations) : ""}
 
-          <!-- 通用採買物品新增表單 -->
-          <form id="shopping-add-form" class="shopping-add-box">
-            <div class="shopping-form-grid">
-              <div class="shopping-field-name">
-                <label for="shopping-input-name">
-                  <span>1. 品項名稱（不限品類）</span>
-                  <span id="shopping-auto-cat-preview" class="auto-cat-hint">✨ 輸入名稱自動預判分類</span>
+          <!-- 現代化雙列採買新增表單（採買地點不預設為全聯，新增 Google Maps 欄位） -->
+          <form id="shopping-add-form" class="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-4 space-y-3.5">
+            <!-- Row 1: 品項 / 規格 / 分類 / 急迫性 -->
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div class="sm:col-span-5">
+                <label for="shopping-input-name" class="form-label flex items-center justify-between gap-2">
+                  <span>品項名稱</span>
+                  <span id="shopping-auto-cat-preview" class="text-[11px] font-medium text-sky-600 dark:text-sky-400">自動預判分類</span>
                 </label>
                 <input
                   type="text"
                   id="shopping-input-name"
-                  class="form-control"
-                  placeholder="例如：松阪豬肉、抽取式衛生紙、Type-C 充電線、葉黃素..."
+                  class="ui-input"
+                  placeholder="例如：松阪豬肉、抽取式衛生紙、Type-C 充電線..."
                   required
                 />
               </div>
 
-              <div class="shopping-field-note">
-                <label for="shopping-input-note">2. 數量 / 規格備註（選填）</label>
+              <div class="sm:col-span-3">
+                <label for="shopping-input-note" class="form-label">數量 / 規格（選填）</label>
                 <input
                   type="text"
                   id="shopping-input-note"
-                  class="form-control"
-                  placeholder="例如：2 盒、220 克、2 公尺..."
+                  class="ui-input"
+                  placeholder="例如：2 盒、220 克..."
                 />
               </div>
 
-              <div class="shopping-field-cat">
-                <label for="shopping-input-category">3. 商品類型（自動/手動）</label>
-                <select id="shopping-input-category" class="form-control">
+              <div class="sm:col-span-2">
+                <label for="shopping-input-category" class="form-label">商品類型</label>
+                <select id="shopping-input-category" class="ui-input">
                   ${categoryOptionsHtml}
                 </select>
               </div>
 
-              <div class="shopping-field-loc">
-                <label for="shopping-input-location">4. 採買地點（自由輸入/記憶快選）</label>
+              <div class="sm:col-span-2">
+                <label for="shopping-input-urgency" class="form-label">急迫性</label>
+                <select id="shopping-input-urgency" class="ui-input">
+                  <option value="urgent">🔴 緊急（今日必買）</option>
+                  <option value="normal" selected>🟡 一般（近期）</option>
+                  <option value="low">🟢 不急（順路）</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Row 2: 採買地點（空白不預設） + Google Maps 連結/地址 + 新增按鈕 -->
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+              <div class="sm:col-span-4">
+                <label for="shopping-input-location" class="form-label">採買地點（選填，自由輸入）</label>
                 <input
                   type="text"
                   id="shopping-input-location"
-                  class="form-control"
+                  class="ui-input"
                   list="shopping-locations-datalist"
-                  value="${escapeHtml(savedDefaultLoc)}"
-                  placeholder="全聯、好市多、宜得利、momo購物網、蝦皮..."
+                  value=""
+                  placeholder="輸入賣場、市場或網購平台（不預設）"
                   autocomplete="off"
                 />
                 <datalist id="shopping-locations-datalist">
@@ -262,54 +286,63 @@ export const ShoppingWidget = {
                 </datalist>
               </div>
 
-              <div class="shopping-field-urgency">
-                <label for="shopping-input-urgency">5. 急迫性分級</label>
-                <select id="shopping-input-urgency" class="form-control">
-                  <option value="urgent">🔴 緊急（今日必買）</option>
-                  <option value="normal" selected>🟡 一般（近期購買）</option>
-                  <option value="low">🟢 不急（順路/特價再買）</option>
-                </select>
+              <div class="sm:col-span-6">
+                <label for="shopping-input-maps" class="form-label flex items-center justify-between gap-2">
+                  <span class="inline-flex items-center gap-1">
+                    <i data-lucide="map-pin" class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"></i>
+                    Google Maps 連結或地址（選填）
+                  </span>
+                  <span class="text-[11px] font-normal text-zinc-400">支援貼上分享連結或輸入店名/地址</span>
+                </label>
+                <div class="flex gap-1.5">
+                  <input
+                    type="text"
+                    id="shopping-input-maps"
+                    class="ui-input flex-1"
+                    placeholder="貼上 https://maps.app.goo.gl/... 或輸入店家地址"
+                    autocomplete="off"
+                  />
+                  <button
+                    type="button"
+                    id="btn-open-gmaps-picker"
+                    class="ui-btn-secondary !h-[38px] !px-3 shrink-0"
+                    title="開啟 Google Maps 搜尋目前輸入的地點，方便複製精準連結"
+                  >
+                    <i data-lucide="external-link" class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"></i>
+                    <span class="hidden md:inline">搜地圖</span>
+                  </button>
+                </div>
               </div>
 
-              <div class="shopping-field-submit">
-                <button type="submit" class="btn btn-primary" style="width: 100%; height: 39px;">
-                  ➕ 新增待買
+              <div class="sm:col-span-2">
+                <button type="submit" class="ui-btn-primary w-full">
+                  <i data-lucide="plus" class="w-4 h-4"></i>
+                  <span>新增待買</span>
                 </button>
               </div>
             </div>
 
-            <!-- 記憶地點快選膠囊列 -->
-            <div class="shopping-quick-loc-row">
-              <span class="quick-loc-label">⚡ 點擊快速帶入常用/記憶地點：</span>
-              <div class="quick-loc-chips">
-                ${pinnedChipsHtml}
-              </div>
+            <!-- 記憶地點快選列 -->
+            <div class="pt-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80 flex items-center gap-1.5 flex-wrap">
+              <span class="text-[11px] text-zinc-400 mr-1">快選地點：</span>
+              ${pinnedChipsHtml}
             </div>
           </form>
 
-          <!-- 檢視模式切換列：依急迫性檢視 vs 依購買地點分組檢視 vs 採買歷史紀錄 -->
-          <div class="shopping-toolbar">
-            <div class="tab-group">
-              <button
-                type="button"
-                class="tab-btn ${activeView === "urgency" ? "active" : ""}"
-                data-shopping-view="urgency"
-              >
-                🔥 依急迫性檢視 (${stats.pending_total || 0})
+          <!-- 檢視切換 + 過濾膠囊列 -->
+          <div class="flex items-center justify-between gap-3 flex-wrap">
+            <div class="seg-tabs">
+              <button type="button" class="seg-tab ${activeView === "urgency" ? "active" : ""}" data-shopping-view="urgency">
+                <i data-lucide="flame" class="w-3.5 h-3.5"></i>
+                <span>依急迫性 (${stats.pending_total || 0})</span>
               </button>
-              <button
-                type="button"
-                class="tab-btn ${activeView === "location" ? "active" : ""}"
-                data-shopping-view="location"
-              >
-                🏪 依購買地點分組檢視 (${stats.active_locations_count || 0} 店)
+              <button type="button" class="seg-tab ${activeView === "location" ? "active" : ""}" data-shopping-view="location">
+                <i data-lucide="store" class="w-3.5 h-3.5"></i>
+                <span>依地點分組 (${stats.active_locations_count || 0})</span>
               </button>
-              <button
-                type="button"
-                class="tab-btn ${activeView === "history" ? "active" : ""}"
-                data-shopping-view="history"
-              >
-                📜 採買歷史紀錄 (${stats.history_total_count || 0})
+              <button type="button" class="seg-tab ${activeView === "history" ? "active" : ""}" data-shopping-view="history">
+                <i data-lucide="receipt" class="w-3.5 h-3.5"></i>
+                <span>購買歷史 (${stats.history_total_count || 0})</span>
               </button>
             </div>
 
@@ -318,85 +351,87 @@ export const ShoppingWidget = {
                 ? this.renderCategoryFilterBar(categories, shoppingData.items || [])
                 : activeView === "location"
                 ? this.renderLocationFilterBar(shoppingData.grouped_by_location || [])
-                : `<div class="history-spend-badge">💰 歷史累計記錄金額：<strong>NT$ ${(stats.history_total_spent || 0).toLocaleString()}</strong></div>`
+                : `<div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 px-3 py-1.5 rounded-xl tabular-nums">
+                     歷史累計 NT$ ${(stats.history_total_spent || 0).toLocaleString()}
+                   </div>`
             }
           </div>
 
-          <!-- 主內容視圖區 -->
-          <div class="shopping-content-area">
+          <!-- 主內容區 -->
+          <div>
             ${
               activeView === "urgency"
-                ? this.renderUrgencyView(shoppingData.items || [], categories, locations)
+                ? this.renderUrgencyView(shoppingData.items || [], categories)
                 : activeView === "location"
-                ? this.renderLocationGroupedView(shoppingData.grouped_by_location || [], categories, locations)
-                : this.renderHistoryView(shoppingData.history || [], stats)
+                ? this.renderLocationGroupedView(shoppingData.grouped_by_location || [], categories)
+                : this.renderHistoryView(shoppingData.history || [])
             }
           </div>
         </div>
 
-        <div class="widget-footer">
-          <span>💡 提示：勾選「✅ 已購買」可選填購入金額並自動歸檔至歷史紀錄；地點設為 momo 或蝦皮等網購平台將自動產生商品搜尋連結。</span>
-          <span>預設排序：🔴 緊急 → 🟡 一般 → 🟢 不急</span>
+        <div class="ui-card-footer">
+          <span>勾選已購買將自動歸檔至歷史紀錄 • 支援 Google Maps 連結與網購搜尋</span>
+          <span>預設依急迫性高低排序</span>
         </div>
       </article>
     `;
 
     this.bindEvents();
+    refreshIcons();
   },
 
-  renderRecipeImporterPanel(defaultLoc) {
+  renderRecipeImporterPanel() {
     const recipesHtml = cachedTodayRecipes.length
       ? cachedTodayRecipes
           .map(
             (r) => `
-          <div class="recipe-import-chip">
-            <div>
-              <strong>🥘 ${escapeHtml(r.title)}</strong>
-              <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 2px;">
-                食材 (${(r.ingredients || []).length}項)：${escapeHtml((r.ingredients || []).map((i) => i.name.replace(/[\(（].*[\)）]/g, "")).join("、"))}
+          <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="text-xs font-bold truncate">${escapeHtml(r.title)}</div>
+              <div class="text-[11px] text-zinc-500 truncate mt-0.5">
+                ${escapeHtml((r.ingredients || []).map((i) => i.name.replace(/[\(（].*[\)）]/g, "")).join("、"))}
               </div>
             </div>
-            <div style="display: flex; gap: 6px; align-items: center; flex-shrink: 0;">
+            <div class="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                class="btn btn-primary btn-sm"
+                class="ui-btn-primary !h-7 !px-2.5 !text-[11px]"
                 data-import-recipe='${encodeURIComponent(JSON.stringify(r))}'
                 data-include-seasonings="false"
               >
-                🛒 匯入食材 (${(r.ingredients || []).length})
+                匯入 (${(r.ingredients || []).length})
               </button>
               <button
                 type="button"
-                class="btn btn-outline btn-sm"
+                class="ui-btn-secondary !h-7 !px-2 !text-[11px]"
                 data-import-recipe='${encodeURIComponent(JSON.stringify(r))}'
                 data-include-seasonings="true"
-                title="連同調味料一併匯入待買清單"
               >
-                +含調味料
+                +調味
               </button>
             </div>
           </div>
         `
           )
           .join("")
-      : `<p style="font-size: 0.84rem; color: var(--text-muted);">正在載入今日推薦自煮食譜...</p>`;
+      : `<p class="text-xs text-zinc-500">正在載入今日自煮食譜...</p>`;
 
     return `
-      <div class="shopping-subpanel">
-        <div class="shopping-subpanel-header">
-          <div>
-            <strong>🥘 從今日推薦自煮食譜一鍵匯入食材</strong>
-            <span style="font-size: 0.78rem; color: var(--text-secondary); margin-left: 8px;">
-              自動標記為「🥬 生鮮食材」與「🔴 緊急（今日必買）」，您也可以在上方食譜詳細視窗中單獨匯入個別食材
-            </span>
+      <div class="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-4 space-y-3">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div class="text-xs font-bold flex items-center gap-1.5">
+            <i data-lucide="chef-hat" class="w-4 h-4 text-orange-500"></i>
+            <span>從今日推薦食譜一鍵匯入食材</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <label style="font-size: 0.78rem; color: var(--text-secondary);">匯入採買地點：</label>
-            <input type="text" id="recipe-import-target-loc" class="form-control" style="width: 120px; padding: 4px 8px; font-size: 0.82rem;" value="${escapeHtml(defaultLoc)}" />
-            <button type="button" class="btn-icon" id="btn-close-recipe-importer" style="width: 28px; height: 28px;">✕</button>
+          <div class="flex items-center gap-2 flex-wrap">
+            <input type="text" id="recipe-import-target-loc" class="ui-input !w-36 !h-8 !text-xs" list="shopping-locations-datalist" value="" placeholder="採買地點（選填）" />
+            <input type="text" id="recipe-import-target-maps" class="ui-input !w-44 !h-8 !text-xs" value="" placeholder="Google Maps（選填）" />
+            <button type="button" class="icon-btn !w-7 !h-7" id="btn-close-recipe-importer">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
           </div>
         </div>
-        <div class="recipe-import-grid">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           ${recipesHtml}
         </div>
       </div>
@@ -404,73 +439,80 @@ export const ShoppingWidget = {
   },
 
   renderLocationManagerPanel(locations) {
-    const locChips = locations
+    const locCards = locations
       .map(
         (l) => `
-        <div class="managed-loc-card ${l.is_pinned ? "pinned" : ""}">
-          <div style="display: flex; align-items: center; gap: 6px;">
-            <span>${l.is_online ? "🛍️" : "🏪"}</span>
-            <strong>${escapeHtml(l.name)}</strong>
-            ${l.is_online ? `<span class="badge badge-accent" style="font-size: 0.68rem;">網購自動搜尋連結</span>` : ""}
-            <span style="font-size: 0.73rem; color: var(--text-muted);">(${l.usage_count}次)</span>
+        <div class="rounded-xl border ${l.is_pinned ? "border-zinc-300 dark:border-zinc-700" : "border-zinc-200/70 dark:border-zinc-800"} bg-white dark:bg-zinc-900 p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <i data-lucide="${l.is_online ? "globe" : "store"}" class="w-3.5 h-3.5 text-zinc-500 shrink-0"></i>
+              <strong class="text-xs font-bold truncate">${escapeHtml(l.name)}</strong>
+              <span class="text-[11px] text-zinc-400">(${l.usage_count})</span>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                class="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-[11px] hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                data-loc-action="toggle_pin"
+                data-loc-name="${escapeHtml(l.name)}"
+              >${l.is_pinned ? "已釘選" : "釘選"}</button>
+              <button
+                type="button"
+                class="px-1.5 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-[11px] text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                data-loc-action="delete"
+                data-loc-name="${escapeHtml(l.name)}"
+              >✕</button>
+            </div>
           </div>
-          <div style="display: flex; align-items: center; gap: 4px;">
-            <button
-              type="button"
-              class="btn btn-outline btn-sm"
-              style="padding: 2px 7px; font-size: 0.72rem;"
-              data-loc-action="toggle_pin"
-              data-loc-name="${escapeHtml(l.name)}"
-              title="${l.is_pinned ? "取消常用釘選" : "設為常用釘選"}"
-            >
-              ${l.is_pinned ? "📌 常用" : "☆ 釘選"}
-            </button>
-            <button
-              type="button"
-              class="btn btn-outline btn-sm"
-              style="padding: 2px 7px; font-size: 0.72rem; color: #dc2626;"
-              data-loc-action="delete"
-              data-loc-name="${escapeHtml(l.name)}"
-              title="從記憶清單中移除"
-            >
-              ✕
-            </button>
-          </div>
+
+          ${
+            !l.is_online
+              ? `
+              <div class="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  class="ui-input !h-7 !text-[11px] flex-1"
+                  value="${escapeHtml(l.google_maps_url || "")}"
+                  placeholder="貼上此地點 Google Maps 連結或地址..."
+                  data-loc-maps-input="${escapeHtml(l.name)}"
+                />
+                ${
+                  l.resolved_google_maps_url
+                    ? `<a href="${escapeHtml(l.resolved_google_maps_url)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900 shrink-0" title="開啟 Google Maps">
+                         <i data-lucide="external-link" class="w-3 h-3"></i>
+                       </a>`
+                    : ""
+                }
+              </div>
+            `
+              : `<div class="text-[11px] text-orange-600 dark:text-orange-400">網購平台 • 自動產生商品搜尋連結</div>`
+          }
         </div>
       `
       )
       .join("");
 
     return `
-      <div class="shopping-subpanel">
-        <div class="shopping-subpanel-header">
-          <div>
-            <strong>📍 管理常用採買地點與記憶清單</strong>
-            <span style="font-size: 0.78rem; color: var(--text-secondary); margin-left: 8px;">
-              系統會自動記憶所有輸入過的地點；若包含 momo、蝦皮、PChome、酷澎、博客來、Yahoo、淘寶、Amazon 會自動啟用網購搜尋連結
-            </span>
+      <div class="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-xs font-bold flex items-center gap-1.5">
+            <i data-lucide="map-pinned" class="w-4 h-4 text-emerald-600"></i>
+            <span>管理常用採買地點與 Google Maps 記憶</span>
           </div>
-          <button type="button" class="btn-icon" id="btn-close-location-manager" style="width: 28px; height: 28px;">✕</button>
+          <button type="button" class="icon-btn !w-7 !h-7" id="btn-close-location-manager">
+            <i data-lucide="x" class="w-3.5 h-3.5"></i>
+          </button>
         </div>
-        <div style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
-          <input
-            type="text"
-            id="new-managed-loc-name"
-            class="form-control"
-            style="max-width: 220px; font-size: 0.84rem;"
-            placeholder="新增常用地點（如：寶雅、大潤發、酷澎）"
-          />
-          <input
-            type="text"
-            id="new-managed-loc-url"
-            class="form-control"
-            style="max-width: 320px; font-size: 0.84rem;"
-            placeholder="自訂網購搜尋網址（選填，以 {q} 代表商品名）"
-          />
-          <button type="button" class="btn btn-primary btn-sm" id="btn-add-managed-loc">➕ 新增常用地點</button>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <input type="text" id="new-managed-loc-name" class="ui-input sm:col-span-3 !text-xs" placeholder="地點名稱（如：好市多、寶雅）" />
+          <input type="text" id="new-managed-loc-maps" class="ui-input sm:col-span-4 !text-xs" placeholder="Google Maps 連結或地址（選填）" />
+          <input type="text" id="new-managed-loc-url" class="ui-input sm:col-span-3 !text-xs" placeholder="自訂網購搜尋 URL（選填，含 {q}）" />
+          <button type="button" class="ui-btn-primary sm:col-span-2 !text-xs" id="btn-add-managed-loc">新增地點</button>
         </div>
-        <div class="managed-loc-grid">
-          ${locChips}
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          ${locCards}
         </div>
       </div>
     `;
@@ -479,42 +521,52 @@ export const ShoppingWidget = {
   renderCategoryFilterBar(categories, items) {
     const counts = { ALL: items.length };
     for (const c of categories) counts[c] = 0;
-    for (const it of items) {
-      counts[it.category] = (counts[it.category] || 0) + 1;
-    }
+    for (const it of items) counts[it.category] = (counts[it.category] || 0) + 1;
 
     const pills = [
-      `<button type="button" class="filter-pill ${selectedCategoryFilter === "ALL" ? "active" : ""}" data-cat-filter="ALL">全部品類 (${counts.ALL})</button>`,
+      `<button type="button" class="px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+        selectedCategoryFilter === "ALL"
+          ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100"
+          : "bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400"
+      }" data-cat-filter="ALL">全部 (${counts.ALL})</button>`,
       ...categories
         .filter((c) => counts[c] > 0 || selectedCategoryFilter === c)
         .map(
           (c) => `
-          <button type="button" class="filter-pill ${selectedCategoryFilter === c ? "active" : ""}" data-cat-filter="${escapeHtml(c)}">
-            ${escapeHtml(c)} (${counts[c] || 0})
-          </button>
+          <button type="button" class="px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+            selectedCategoryFilter === c
+              ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100"
+              : "bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400"
+          }" data-cat-filter="${escapeHtml(c)}">${escapeHtml(c)} (${counts[c] || 0})</button>
         `
         ),
     ].join("");
 
-    return `<div class="filter-pills-row">${pills}</div>`;
+    return `<div class="flex items-center gap-1.5 flex-wrap">${pills}</div>`;
   },
 
   renderLocationFilterBar(locationGroups) {
     const pills = [
-      `<button type="button" class="filter-pill ${selectedLocationFilter === "ALL" ? "active" : ""}" data-loc-filter="ALL">全部賣場 (${locationGroups.length} 店)</button>`,
+      `<button type="button" class="px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+        selectedLocationFilter === "ALL"
+          ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100"
+          : "bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800"
+      }" data-loc-filter="ALL">全部地點 (${locationGroups.length})</button>`,
       ...locationGroups.map(
         (g) => `
-        <button type="button" class="filter-pill ${selectedLocationFilter === g.location ? "active" : ""}" data-loc-filter="${escapeHtml(g.location)}">
-          ${g.is_online ? "🛍️" : "🏪"} ${escapeHtml(g.location)} (${g.total_count})
-        </button>
+        <button type="button" class="px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+          selectedLocationFilter === g.location
+            ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100"
+            : "bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800"
+        }" data-loc-filter="${escapeHtml(g.location)}">${escapeHtml(g.location)} (${g.total_count})</button>
       `
       ),
     ].join("");
 
-    return `<div class="filter-pills-row">${pills}</div>`;
+    return `<div class="flex items-center gap-1.5 flex-wrap">${pills}</div>`;
   },
 
-  renderUrgencyView(items, categories, locations) {
+  renderUrgencyView(items, categories) {
     const filtered =
       selectedCategoryFilter === "ALL"
         ? items
@@ -522,12 +574,10 @@ export const ShoppingWidget = {
 
     if (!filtered.length) {
       return `
-        <div class="shopping-empty-state">
-          <div style="font-size: 2rem; margin-bottom: 6px;">🎉</div>
-          <strong>目前待買清單沒有符合條件的項目</strong>
-          <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 4px;">
-            可在上方表單新增任何生活採買品項，或點擊「🥘 從自煮食譜一鍵匯入食材」！
-          </p>
+        <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-8 text-center space-y-1.5">
+          <i data-lucide="check-circle-2" class="w-6 h-6 mx-auto text-emerald-500"></i>
+          <div class="text-sm font-semibold">目前沒有待買項目</div>
+          <p class="text-xs text-zinc-500">於上方輸入任何生活採買品項，或從自煮食譜一鍵匯入食材。</p>
         </div>
       `;
     }
@@ -535,87 +585,41 @@ export const ShoppingWidget = {
     const groups = [
       {
         code: "urgent",
-        title: "🔴 緊急（今日必買）",
-        desc: "優先採買項目，建議今日下班或出門時立刻購入",
-        headerClass: "urgency-group-urgent",
+        title: "緊急 · 今日必買",
+        dotClass: "bg-rose-500",
+        badgeClass: "bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300",
         items: filtered.filter((x) => x.urgency === "urgent"),
       },
       {
         code: "normal",
-        title: "🟡 一般（近期購買）",
-        desc: "本週日常補給與網購待結帳項目",
-        headerClass: "urgency-group-normal",
+        title: "一般 · 近期購買",
+        dotClass: "bg-amber-500",
+        badgeClass: "bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
         items: filtered.filter((x) => x.urgency === "normal"),
       },
       {
         code: "low",
-        title: "🟢 不急（順路/特價再買）",
-        desc: "順路經過賣場或遇到促銷免運時再購入即可",
-        headerClass: "urgency-group-low",
+        title: "不急 · 順路特價再買",
+        dotClass: "bg-emerald-500",
+        badgeClass: "bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300",
         items: filtered.filter((x) => x.urgency === "low"),
       },
     ];
 
-    return groups
-      .filter((g) => g.items.length > 0)
-      .map(
-        (g) => `
-        <div class="shopping-group-section">
-          <div class="shopping-group-header ${g.headerClass}">
-            <div>
-              <strong>${g.title}</strong>
-              <span class="group-count-pill">${g.items.length} 項</span>
-            </div>
-            <span class="group-desc-text">${g.desc}</span>
-          </div>
-          <div class="shopping-items-list">
-            ${g.items.map((item) => this.renderShoppingItemRow(item, categories, locations)).join("")}
-          </div>
-        </div>
-      `
-      )
-      .join("");
-  },
-
-  renderLocationGroupedView(locationGroups, categories, locations) {
-    const filteredGroups =
-      selectedLocationFilter === "ALL"
-        ? locationGroups
-        : locationGroups.filter((g) => g.location === selectedLocationFilter);
-
-    if (!filteredGroups.length) {
-      return `
-        <div class="shopping-empty-state">
-          <div style="font-size: 2rem; margin-bottom: 6px;">🏪</div>
-          <strong>目前沒有待買項目分組</strong>
-          <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 4px;">
-            新增採買品項並輸入採買地點後，到達特定賣場即可在此集中查看該店所有待買清單！
-          </p>
-        </div>
-      `;
-    }
-
     return `
-      <div class="location-groups-grid">
-        ${filteredGroups
+      <div class="space-y-5">
+        ${groups
+          .filter((g) => g.items.length > 0)
           .map(
             (g) => `
-          <div class="location-group-card">
-            <div class="location-group-header">
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <span style="font-size: 1.2rem;">${g.is_online ? "🛍️" : "🏪"}</span>
-                <h3 class="location-group-title">${escapeHtml(g.location)}</h3>
-                <span class="badge ${g.is_online ? "badge-accent" : "badge-info"}">
-                  ${g.is_online ? "網購平台 • 已啟用快速搜尋連結" : "實體賣場"}
-                </span>
-              </div>
-              <div style="display: flex; align-items: center; gap: 6px;">
-                ${g.urgent_count > 0 ? `<span class="badge badge-danger-soft">🔴 緊急 ${g.urgent_count}</span>` : ""}
-                <span class="badge badge-success">待買 ${g.total_count} 項</span>
-              </div>
+          <div class="space-y-2.5">
+            <div class="flex items-center gap-2 px-1">
+              <span class="w-2 h-2 rounded-full ${g.dotClass}"></span>
+              <h3 class="text-xs font-bold uppercase tracking-wide text-zinc-700 dark:text-zinc-300">${g.title}</h3>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${g.badgeClass} tabular-nums">${g.items.length}</span>
             </div>
-            <div class="shopping-items-list">
-              ${g.items.map((item) => this.renderShoppingItemRow(item, categories, locations)).join("")}
+            <div class="space-y-2">
+              ${g.items.map((item) => this.renderShoppingItemRow(item, categories)).join("")}
             </div>
           </div>
         `
@@ -625,20 +629,74 @@ export const ShoppingWidget = {
     `;
   },
 
-  renderShoppingItemRow(item, categories, locations) {
+  renderLocationGroupedView(locationGroups, categories) {
+    const filteredGroups =
+      selectedLocationFilter === "ALL"
+        ? locationGroups
+        : locationGroups.filter((g) => g.location === selectedLocationFilter);
+
+    if (!filteredGroups.length) {
+      return `
+        <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-8 text-center">
+          <div class="text-sm font-semibold">尚無地點分組資料</div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="space-y-4">
+        ${filteredGroups
+          .map(
+            (g) => `
+          <div class="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/40 dark:bg-zinc-950/40 overflow-hidden">
+            <div class="px-4 py-3 border-b border-zinc-200/70 dark:border-zinc-800 flex items-center justify-between gap-2 flex-wrap bg-white/70 dark:bg-zinc-900/70">
+              <div class="flex items-center gap-2 flex-wrap">
+                <i data-lucide="${g.is_online ? "globe" : "store"}" class="w-4 h-4 text-zinc-600 dark:text-zinc-400"></i>
+                <h3 class="text-sm font-bold">${escapeHtml(g.location)}</h3>
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">${g.total_count} 項</span>
+                ${g.urgent_count > 0 ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300">緊急 ${g.urgent_count}</span>` : ""}
+              </div>
+              ${
+                g.resolved_google_maps_url
+                  ? `<a href="${escapeHtml(g.resolved_google_maps_url)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors">
+                       <i data-lucide="map-pin" class="w-3.5 h-3.5"></i>
+                       <span>開啟 Google Maps</span>
+                       <i data-lucide="external-link" class="w-3 h-3"></i>
+                     </a>`
+                  : ""
+              }
+            </div>
+            <div class="p-3 space-y-2">
+              ${g.items.map((item) => this.renderShoppingItemRow(item, categories)).join("")}
+            </div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    `;
+  },
+
+  renderShoppingItemRow(item, categories) {
     const catSelectOptions = categories
       .map((c) => `<option value="${escapeHtml(c)}" ${c === item.category ? "selected" : ""}>${escapeHtml(c)}</option>`)
       .join("");
 
     const urgSelectOptions = [
-      { code: "urgent", label: "🔴 緊急（今日必買）" },
-      { code: "normal", label: "🟡 一般（近期購買）" },
-      { code: "low", label: "🟢 不急（順路/特價再買）" },
+      { code: "urgent", label: "🔴 緊急" },
+      { code: "normal", label: "🟡 一般" },
+      { code: "low", label: "🟢 不急" },
     ]
       .map((u) => `<option value="${u.code}" ${u.code === item.urgency ? "selected" : ""}>${u.label}</option>`)
       .join("");
 
-    // 若地點為網購平台（如 momo、蝦皮），自動在項目旁產生帶入該商品名稱的「快速搜尋連結」
+    const borderAccent =
+      item.urgency === "urgent"
+        ? "border-l-rose-500"
+        : item.urgency === "normal"
+        ? "border-l-amber-400"
+        : "border-l-emerald-500";
+
     const onlineLinksHtml = (item.online_search_links || [])
       .map(
         (link) => `
@@ -646,175 +704,217 @@ export const ShoppingWidget = {
           href="${escapeHtml(link.url)}"
           target="_blank"
           rel="noopener noreferrer"
-          class="online-search-link-btn"
-          title="在新分頁開啟 ${escapeHtml(link.platform)} 並自動帶入「${escapeHtml(link.keyword)}」搜尋"
+          class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-orange-50 dark:bg-orange-950/60 border border-orange-200 dark:border-orange-900 text-orange-700 dark:text-orange-300 text-[11px] font-semibold hover:bg-orange-100 transition-colors"
         >
-          ${escapeHtml(link.label)} ↗
+          <span>${escapeHtml(link.platform)}搜商品</span>
+          <i data-lucide="external-link" class="w-3 h-3"></i>
         </a>
       `
       )
       .join("");
 
+    const mapsBtnHtml = item.resolved_google_maps_url
+      ? `
+        <a
+          href="${escapeHtml(item.resolved_google_maps_url)}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold hover:bg-emerald-100 transition-colors"
+          title="開啟 Google Maps：${escapeHtml(item.effective_google_maps_input)}"
+        >
+          <i data-lucide="map-pin" class="w-3 h-3"></i>
+          <span>Google Maps</span>
+          <i data-lucide="external-link" class="w-3 h-3"></i>
+        </a>
+      `
+      : "";
+
+    const isEditingMaps = editingMapsItemId === item.id;
+
     return `
-      <div class="shopping-item-row urgency-border-${item.urgency}" data-item-id="${item.id}">
-        <div class="shopping-item-main">
-          <!-- 勾選已購買核取按鈕 -->
-          <button
-            type="button"
-            class="shopping-check-circle"
-            data-complete-id="${item.id}"
-            title="點擊勾選「已購買」並移入歷史紀錄"
-            aria-label="勾選已購買"
-          >
-            ✓
-          </button>
+      <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 border-l-4 ${borderAccent} bg-white dark:bg-zinc-900 p-3.5 transition-all hover:border-zinc-300 dark:hover:border-zinc-700 space-y-2.5" data-item-id="${item.id}">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <!-- 左側主資訊 -->
+          <div class="flex items-start gap-3 min-w-0 flex-1">
+            <button
+              type="button"
+              class="w-6 h-6 rounded-full border-2 border-zinc-300 dark:border-zinc-600 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-transparent hover:text-emerald-600 flex items-center justify-center shrink-0 mt-0.5 transition-colors cursor-pointer"
+              data-complete-id="${item.id}"
+              title="勾選已購買並歸檔"
+              aria-label="勾選已購買"
+            >
+              <i data-lucide="check" class="w-3.5 h-3.5"></i>
+            </button>
 
-          <div class="shopping-item-info">
-            <div class="shopping-item-title-line">
-              <strong class="shopping-item-name">${escapeHtml(item.name)}</strong>
-              ${
-                item.quantity_note
-                  ? `<span class="shopping-item-note">${escapeHtml(item.quantity_note)}</span>`
-                  : ""
-              }
-              ${
-                item.source_recipe
-                  ? `<span class="badge badge-accent" style="font-size: 0.7rem;">🥘 食譜：${escapeHtml(item.source_recipe)}</span>`
-                  : ""
-              }
-              ${onlineLinksHtml}
-            </div>
+            <div class="min-w-0 flex-1 space-y-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <strong class="text-sm font-bold text-zinc-900 dark:text-zinc-100">${escapeHtml(item.name)}</strong>
+                ${
+                  item.quantity_note
+                    ? `<span class="text-xs text-zinc-500 dark:text-zinc-400 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-md">${escapeHtml(item.quantity_note)}</span>`
+                    : ""
+                }
+                ${
+                  item.source_recipe
+                    ? `<span class="text-[11px] font-medium px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200/70 dark:border-amber-900">食譜：${escapeHtml(item.source_recipe)}</span>`
+                    : ""
+                }
+                ${mapsBtnHtml}
+                ${onlineLinksHtml}
+              </div>
 
-            <!-- 可隨時手動調整的分類、採買地點與急迫性控制列 -->
-            <div class="shopping-item-meta-controls">
-              <div class="inline-meta-field" title="點擊可手動修改商品分類">
-                <select class="inline-select" data-update-field="category" data-item-id="${item.id}" aria-label="修改商品分類">
+              <!-- 行內快速調整列：分類 / 地點 / 急迫性 / Google Maps 編輯 -->
+              <div class="flex items-center gap-2 flex-wrap">
+                <select class="h-7 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs text-zinc-700 dark:text-zinc-300 outline-none" data-update-field="category" data-item-id="${item.id}" aria-label="修改分類">
                   ${catSelectOptions}
                 </select>
-                ${item.auto_categorized ? `<span class="auto-tag" title="由系統自動判斷分類">自動分類</span>` : ""}
-              </div>
 
-              <div class="inline-meta-field" title="修改採買地點（若改為 momo/蝦皮 將自動產生快速搜尋連結）">
-                <span class="meta-icon">${item.is_online_location ? "🛍️" : "📍"}</span>
-                <input
-                  type="text"
-                  class="inline-loc-input"
-                  list="shopping-locations-datalist"
-                  value="${escapeHtml(item.location)}"
-                  data-update-field="location"
-                  data-item-id="${item.id}"
-                  aria-label="修改採買地點"
-                />
-              </div>
+                <div class="inline-flex items-center h-7 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 gap-1">
+                  <i data-lucide="${item.is_online_location ? "globe" : "map-pin"}" class="w-3 h-3 text-zinc-400 shrink-0"></i>
+                  <input
+                    type="text"
+                    class="w-28 bg-transparent text-xs text-zinc-700 dark:text-zinc-300 outline-none placeholder:text-zinc-400"
+                    list="shopping-locations-datalist"
+                    value="${escapeHtml(item.location)}"
+                    placeholder="未指定地點"
+                    data-update-field="location"
+                    data-item-id="${item.id}"
+                    aria-label="修改採買地點"
+                  />
+                </div>
 
-              <div class="inline-meta-field" title="調整急迫性分級">
-                <select class="inline-select urgency-select-${item.urgency}" data-update-field="urgency" data-item-id="${item.id}" aria-label="修改急迫性">
+                <select class="h-7 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs text-zinc-700 dark:text-zinc-300 outline-none" data-update-field="urgency" data-item-id="${item.id}" aria-label="修改急迫性">
                   ${urgSelectOptions}
                 </select>
+
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 hover:border-emerald-400 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 transition-colors cursor-pointer"
+                  data-toggle-edit-maps="${item.id}"
+                  title="填入或編輯此項目的 Google Maps 連結 / 地址"
+                >
+                  <i data-lucide="map" class="w-3 h-3 text-emerald-600 dark:text-emerald-400"></i>
+                  <span>${item.google_maps_url ? "編輯地圖" : "+ 填入地圖"}</span>
+                </button>
               </div>
             </div>
           </div>
+
+          <!-- 右側：選填金額 + 已購買 + 刪除 -->
+          <div class="flex items-center gap-2 shrink-0 pl-9 lg:pl-0">
+            <div class="inline-flex items-center h-8 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs">
+              <span class="text-zinc-400 mr-1">NT$</span>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                class="w-16 bg-transparent outline-none tabular-nums text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400"
+                id="purchase-price-${item.id}"
+                placeholder="金額"
+                aria-label="選填購入金額"
+              />
+            </div>
+
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+              data-complete-id="${item.id}"
+            >
+              <i data-lucide="check" class="w-3.5 h-3.5"></i>
+              <span>已購買</span>
+            </button>
+
+            <button
+              type="button"
+              class="icon-btn !w-8 !h-8 text-zinc-400 hover:text-rose-600"
+              data-delete-id="${item.id}"
+              title="移除項目"
+              aria-label="移除項目"
+            >
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
         </div>
 
-        <!-- 右側：選填購入金額 + 已購買歸檔按鈕 + 刪除 -->
-        <div class="shopping-item-actions">
-          <div class="purchase-price-group">
-            <span class="currency-prefix">NT$</span>
-            <input
-              type="number"
-              step="1"
-              min="0"
-              class="purchase-price-input"
-              id="purchase-price-${item.id}"
-              placeholder="金額(選填)"
-              aria-label="選填購入金額"
-            />
-          </div>
-          <button
-            type="button"
-            class="btn btn-success-soft btn-sm"
-            data-complete-id="${item.id}"
-            title="標記為已購買並轉存至採買歷史紀錄"
-          >
-            ✅ 已購買
-          </button>
-          <button
-            type="button"
-            class="btn btn-outline btn-sm"
-            data-delete-id="${item.id}"
-            title="從待買清單移除（不存入歷史）"
-            style="color: var(--text-muted);"
-          >
-            🗑️
-          </button>
-        </div>
+        ${
+          isEditingMaps
+            ? `
+            <div class="ml-9 pt-2.5 border-t border-dashed border-zinc-200 dark:border-zinc-800 flex items-center gap-2 flex-wrap">
+              <i data-lucide="map-pin" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i>
+              <input
+                type="text"
+                class="ui-input !h-8 !text-xs flex-1 min-w-[220px]"
+                id="inline-maps-input-${item.id}"
+                value="${escapeHtml(item.google_maps_url || "")}"
+                placeholder="貼上 Google Maps 連結 (https://maps.app.goo.gl/...) 或輸入店名/地址"
+              />
+              <button type="button" class="ui-btn-primary !h-8 !text-xs" data-save-maps-id="${item.id}">儲存地圖</button>
+              <button type="button" class="ui-btn-secondary !h-8 !text-xs" data-cancel-maps-edit="1">取消</button>
+            </div>
+          `
+            : ""
+        }
       </div>
     `;
   },
 
-  renderHistoryView(historyItems, stats) {
+  renderHistoryView(historyItems) {
     const rowsHtml = historyItems.length
       ? historyItems
           .map((h) => {
             const onlineLinksHtml = (h.online_search_links || [])
               .map(
                 (link) => `
-                <a
-                  href="${escapeHtml(link.url)}"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="online-search-link-btn"
-                >
-                  ${escapeHtml(link.label)} ↗
+                <a href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 text-[11px] font-medium">
+                  ${escapeHtml(link.platform)} ↗
                 </a>
               `
               )
               .join("");
 
+            const mapsLinkHtml = h.resolved_google_maps_url
+              ? `<a href="${escapeHtml(h.resolved_google_maps_url)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium">
+                   <i data-lucide="map-pin" class="w-3 h-3"></i>Maps ↗
+                 </a>`
+              : "";
+
             return `
-              <div class="history-item-row">
-                <div class="history-item-left">
-                  <span class="history-date-badge">📅 ${escapeHtml(h.purchased_date)}</span>
-                  <div>
-                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                      <strong style="font-size: 0.96rem;">${escapeHtml(h.name)}</strong>
-                      ${h.quantity_note ? `<span class="shopping-item-note">${escapeHtml(h.quantity_note)}</span>` : ""}
-                      <span class="badge badge-info">${escapeHtml(h.category)}</span>
-                      <span class="badge badge-outline-loc">📍 ${escapeHtml(h.location)}</span>
+              <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="flex items-start gap-3 min-w-0">
+                  <span class="px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 tabular-nums shrink-0">${escapeHtml(h.purchased_date)}</span>
+                  <div class="min-w-0 space-y-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <strong class="text-sm font-bold">${escapeHtml(h.name)}</strong>
+                      ${h.quantity_note ? `<span class="text-xs text-zinc-500">${escapeHtml(h.quantity_note)}</span>` : ""}
+                    </div>
+                    <div class="flex items-center gap-1.5 flex-wrap text-[11px]">
+                      <span class="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">${escapeHtml(h.category)}</span>
+                      <span class="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300">${escapeHtml(h.location_display || "未指定地點")}</span>
+                      ${mapsLinkHtml}
                       ${onlineLinksHtml}
                     </div>
                   </div>
                 </div>
 
-                <div class="history-item-right">
-                  <div class="purchase-price-group" title="可隨時補填或修改購入金額">
-                    <span class="currency-prefix">NT$</span>
+                <div class="flex items-center gap-2 shrink-0">
+                  <div class="inline-flex items-center h-8 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs">
+                    <span class="text-zinc-400 mr-1">NT$</span>
                     <input
                       type="number"
                       step="1"
                       min="0"
-                      class="purchase-price-input"
+                      class="w-16 bg-transparent outline-none tabular-nums"
                       value="${h.price !== null && h.price !== undefined ? h.price : ""}"
-                      placeholder="未填金額"
+                      placeholder="金額"
                       data-history-price-id="${h.id}"
-                      aria-label="購入金額"
                     />
                   </div>
-                  <button
-                    type="button"
-                    class="btn btn-primary btn-sm"
-                    data-repurchase-id="${h.id}"
-                    title="一鍵將此常買品項重新加入待買清單（保留原分類與購買地點）"
-                  >
-                    🔄 再次購買
+                  <button type="button" class="ui-btn-primary !h-8 !text-xs" data-repurchase-id="${h.id}">
+                    <i data-lucide="rotate-cw" class="w-3 h-3"></i>
+                    <span>再買</span>
                   </button>
-                  <button
-                    type="button"
-                    class="btn btn-outline btn-sm"
-                    data-delete-history-id="${h.id}"
-                    title="刪除此筆歷史紀錄"
-                  >
-                    🗑️
+                  <button type="button" class="icon-btn !w-8 !h-8 text-zinc-400 hover:text-rose-600" data-delete-history-id="${h.id}">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                   </button>
                 </div>
               </div>
@@ -822,87 +922,91 @@ export const ShoppingWidget = {
           })
           .join("")
       : `
-        <div class="shopping-empty-state">
-          <div style="font-size: 1.8rem; margin-bottom: 6px;">📜</div>
-          <strong>${historySearchQuery ? `找不到符合「${escapeHtml(historySearchQuery)}」的採買歷史紀錄` : "目前尚無已購買歷史紀錄"}</strong>
-          <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 4px;">
-            在待買清單勾選「✅ 已購買」後，系統會自動記錄購買日期、品項、分類、地點與金額於此。
-          </p>
+        <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-8 text-center">
+          <div class="text-sm font-semibold">${historySearchQuery ? `找不到符合「${escapeHtml(historySearchQuery)}」的紀錄` : "尚無已購買歷史紀錄"}</div>
         </div>
       `;
 
     return `
-      <div class="history-search-bar">
-        <div style="display: flex; align-items: center; gap: 8px; flex: 1; max-width: 460px;">
-          <input
-            type="search"
-            id="shopping-history-search"
-            class="form-control"
-            value="${escapeHtml(historySearchQuery)}"
-            placeholder="🔍 關鍵字搜尋歷史紀錄（品項名稱、分類、購買地點如：全聯、鮮奶、B群...）"
-          />
-          ${
-            historySearchQuery
-              ? `<button type="button" class="btn btn-outline btn-sm" id="btn-clear-history-search">清除</button>`
-              : ""
-          }
+      <div class="space-y-3">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div class="flex items-center gap-2 flex-1 max-w-md">
+            <input
+              type="search"
+              id="shopping-history-search"
+              class="ui-input !h-9 !text-xs"
+              value="${escapeHtml(historySearchQuery)}"
+              placeholder="搜尋歷史品項、分類或地點..."
+            />
+            ${
+              historySearchQuery
+                ? `<button type="button" class="ui-btn-secondary !h-9 !text-xs" id="btn-clear-history-search">清除</button>`
+                : ""
+            }
+          </div>
+          <span class="text-xs text-zinc-500">共 ${historyItems.length} 筆紀錄</span>
         </div>
-        <span style="font-size: 0.8rem; color: var(--text-secondary);">
-          共顯示 ${historyItems.length} 筆紀錄 • 點擊「🔄 再次購買」即可一鍵重新加入待買清單
-        </span>
-      </div>
-      <div class="history-items-list">
-        ${rowsHtml}
+        <div class="space-y-2">${rowsHtml}</div>
       </div>
     `;
   },
 
   bindEvents() {
-    // 1. 品項名稱輸入時，即時預覽自動判斷的商品類型標籤
+    // 1. 品項名稱即時預判分類
     const nameInput = currentContainer.querySelector("#shopping-input-name");
     const catSelect = currentContainer.querySelector("#shopping-input-category");
     const previewEl = currentContainer.querySelector("#shopping-auto-cat-preview");
     if (nameInput && previewEl) {
       nameInput.addEventListener("input", () => {
         const val = nameInput.value.trim();
-        if (!val) {
-          previewEl.textContent = "✨ 輸入名稱自動預判分類";
-          return;
-        }
-        const predicted = predictCategoryClient(val);
-        previewEl.textContent = `✨ 自動判斷：${predicted}`;
+        previewEl.textContent = val ? `預判：${predictCategoryClient(val)}` : "自動預判分類";
       });
     }
 
-    // 2. 點擊常用地點快選膠囊
+    // 2. 快選地點（不預填全聯；若該地點有記憶的 Google Maps 連結，自動一併帶入）
     const locInput = currentContainer.querySelector("#shopping-input-location");
+    const mapsInput = currentContainer.querySelector("#shopping-input-maps");
     currentContainer.querySelectorAll("[data-quick-loc]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const loc = btn.getAttribute("data-quick-loc");
-        if (locInput && loc) {
-          locInput.value = loc;
-          localStorage.setItem("pref_shopping_location", loc);
-        }
+        const loc = btn.getAttribute("data-quick-loc") || "";
+        const locMaps = btn.getAttribute("data-quick-loc-maps") || "";
+        if (locInput) locInput.value = loc;
+        if (mapsInput && locMaps) mapsInput.value = locMaps;
       });
     });
 
-    // 3. 新增採買品項表單送出
+    // 2B. 「搜地圖」快捷按鈕：依目前輸入的地點/地址開啟 Google Maps 方便找連結
+    const pickerBtn = currentContainer.querySelector("#btn-open-gmaps-picker");
+    if (pickerBtn) {
+      pickerBtn.addEventListener("click", () => {
+        const rawMaps = (mapsInput?.value || "").trim();
+        const rawLoc = (locInput?.value || "").trim();
+        const query = rawMaps && !rawMaps.startsWith("http") ? rawMaps : rawLoc || rawMaps;
+        const url = query
+          ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`
+          : "https://www.google.com/maps";
+        window.open(url, "_blank", "noopener,noreferrer");
+      });
+    }
+
+    // 3. 新增採買品項表單送出（絕不預設全聯）
     const addForm = currentContainer.querySelector("#shopping-add-form");
     if (addForm) {
       addForm.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const name = nameInput.value.trim();
+        const name = (nameInput?.value || "").trim();
         if (!name) return;
         const noteInput = currentContainer.querySelector("#shopping-input-note");
         const urgSelect = currentContainer.querySelector("#shopping-input-urgency");
-        const locationVal = (locInput?.value || "全聯").trim() || "全聯";
-        localStorage.setItem("pref_shopping_location", locationVal);
+        const locationVal = (locInput?.value || "").trim();
+        const mapsVal = (mapsInput?.value || "").trim();
 
         const payload = {
           name,
           quantity_note: noteInput ? noteInput.value.trim() : "",
           category: catSelect ? catSelect.value : "auto",
           location: locationVal,
+          google_maps_url: mapsVal,
           urgency: urgSelect ? urgSelect.value : "normal",
           history_query: historySearchQuery,
         };
@@ -918,14 +1022,13 @@ export const ShoppingWidget = {
           if (activeView === "history") activeView = "urgency";
           selectedCategoryFilter = "ALL";
           this.render();
-          showToast(
-            `🛒 已新增「${name}」(${json.added.category}${json.added.auto_categorized ? " • 自動分類" : ""}) @ ${locationVal}`
-          );
+          const locSuffix = locationVal ? ` @ ${locationVal}` : "";
+          showToast(`已新增「${name}」(${json.added.category})${locSuffix}`);
         }
       });
     }
 
-    // 4. 切換檢視模式（依急迫性檢視 / 依購買地點分組檢視 / 採買歷史紀錄）
+    // 4. 切換檢視
     currentContainer.querySelectorAll("[data-shopping-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
         activeView = btn.getAttribute("data-shopping-view");
@@ -933,7 +1036,7 @@ export const ShoppingWidget = {
       });
     });
 
-    // 5. 品類過濾膠囊與地點過濾膠囊
+    // 5. 過濾膠囊
     currentContainer.querySelectorAll("[data-cat-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         selectedCategoryFilter = btn.getAttribute("data-cat-filter");
@@ -947,14 +1050,14 @@ export const ShoppingWidget = {
       });
     });
 
-    // 6. 待買項目行內即時修改（手動修改分類、修改採買地點、調整急迫性）
+    // 6. 行內修改分類 / 地點（允許留空）/ 急迫性
     currentContainer.querySelectorAll("[data-update-field]").forEach((el) => {
-      const eventType = el.tagName === "SELECT" ? "change" : "change";
-      el.addEventListener(eventType, async () => {
+      el.addEventListener("change", async () => {
         const itemId = parseInt(el.getAttribute("data-item-id"), 10);
         const field = el.getAttribute("data-update-field");
         const val = el.value.trim();
-        if (!itemId || !field || !val) return;
+        if (!itemId || !field) return;
+        if (field !== "location" && !val) return;
 
         const res = await fetch("/api/modules/shopping/items/update", {
           method: "POST",
@@ -969,12 +1072,55 @@ export const ShoppingWidget = {
         if (json.ok) {
           shoppingData = json.data;
           this.render();
-          showToast(`✅ 已更新項目${field === "category" ? "分類" : field === "location" ? "採買地點" : "急迫性"}為「${val}」`);
+          showToast(`已更新${field === "category" ? "分類" : field === "location" ? "採買地點" : "急迫性"}`);
         }
       });
     });
 
-    // 7. 勾選「已購買」歸檔至歷史紀錄（含選填購入金額）
+    // 6B. 行內開啟/儲存 Google Maps 連結編輯
+    currentContainer.querySelectorAll("[data-toggle-edit-maps]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = parseInt(btn.getAttribute("data-toggle-edit-maps"), 10);
+        editingMapsItemId = editingMapsItemId === id ? null : id;
+        this.render();
+        if (editingMapsItemId) {
+          currentContainer.querySelector(`#inline-maps-input-${editingMapsItemId}`)?.focus();
+        }
+      });
+    });
+
+    currentContainer.querySelectorAll("[data-cancel-maps-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        editingMapsItemId = null;
+        this.render();
+      });
+    });
+
+    currentContainer.querySelectorAll("[data-save-maps-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = parseInt(btn.getAttribute("data-save-maps-id"), 10);
+        const inputEl = currentContainer.querySelector(`#inline-maps-input-${id}`);
+        const mapsVal = (inputEl?.value || "").trim();
+        const res = await fetch("/api/modules/shopping/items/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id,
+            google_maps_url: mapsVal,
+            history_query: historySearchQuery,
+          }),
+        });
+        const json = await res.json();
+        if (json.ok) {
+          editingMapsItemId = null;
+          shoppingData = json.data;
+          this.render();
+          showToast(mapsVal ? "已儲存 Google Maps 連結" : "已清除 Google Maps 連結");
+        }
+      });
+    });
+
+    // 7. 勾選已購買
     currentContainer.querySelectorAll("[data-complete-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const itemId = parseInt(btn.getAttribute("data-complete-id"), 10);
@@ -994,13 +1140,12 @@ export const ShoppingWidget = {
         if (json.ok) {
           shoppingData = json.data;
           this.render();
-          const priceStr = json.completed?.price != null ? ` (購入金額 NT$ ${json.completed.price})` : "";
-          showToast(`🎉 已完成採買「${json.completed?.name || ""}」${priceStr}，已歸檔至歷史紀錄！`);
+          showToast(`已完成採買「${json.completed?.name || ""}」並歸檔`);
         }
       });
     });
 
-    // 8. 刪除待買品項
+    // 8. 刪除待買項目
     currentContainer.querySelectorAll("[data-delete-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const itemId = parseInt(btn.getAttribute("data-delete-id"), 10);
@@ -1013,12 +1158,12 @@ export const ShoppingWidget = {
         if (json.ok) {
           shoppingData = json.data;
           this.render();
-          showToast("🗑️ 已從待買清單移除該項目");
+          showToast("已移除該待買項目");
         }
       });
     });
 
-    // 9. 歷史紀錄關鍵字搜尋
+    // 9. 歷史紀錄搜尋
     const histSearchInput = currentContainer.querySelector("#shopping-history-search");
     if (histSearchInput) {
       let debounceTimer = null;
@@ -1035,15 +1180,12 @@ export const ShoppingWidget = {
         }, 220);
       });
     }
-    const clearSearchBtn = currentContainer.querySelector("#btn-clear-history-search");
-    if (clearSearchBtn) {
-      clearSearchBtn.addEventListener("click", async () => {
-        historySearchQuery = "";
-        await this.loadData();
-      });
-    }
+    currentContainer.querySelector("#btn-clear-history-search")?.addEventListener("click", async () => {
+      historySearchQuery = "";
+      await this.loadData();
+    });
 
-    // 10. 歷史紀錄「🔄 再次購買」按鈕
+    // 10. 歷史再次購買 / 修改金額 / 刪除
     currentContainer.querySelectorAll("[data-repurchase-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const historyId = parseInt(btn.getAttribute("data-repurchase-id"), 10);
@@ -1056,12 +1198,11 @@ export const ShoppingWidget = {
         if (json.ok) {
           shoppingData = json.data;
           this.render();
-          showToast(`🔄 已將「${json.repurchased?.name}」重新加入待買清單 (@ ${json.repurchased?.location})！`);
+          showToast(`已將「${json.repurchased?.name}」重新加入待買清單`);
         }
       });
     });
 
-    // 11. 歷史紀錄修改/補填購入金額
     currentContainer.querySelectorAll("[data-history-price-id]").forEach((input) => {
       input.addEventListener("change", async () => {
         const historyId = parseInt(input.getAttribute("data-history-price-id"), 10);
@@ -1079,12 +1220,11 @@ export const ShoppingWidget = {
         if (json.ok) {
           shoppingData = json.data;
           this.render();
-          showToast("💰 已更新歷史紀錄購入金額");
+          showToast("已更新購入金額");
         }
       });
     });
 
-    // 12. 刪除單筆歷史紀錄
     currentContainer.querySelectorAll("[data-delete-history-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const historyId = parseInt(btn.getAttribute("data-delete-history-id"), 10);
@@ -1097,36 +1237,28 @@ export const ShoppingWidget = {
         if (json.ok) {
           shoppingData = json.data;
           this.render();
-          showToast("🗑️ 已刪除該筆歷史紀錄");
+          showToast("已刪除該筆歷史紀錄");
         }
       });
     });
 
-    // 13. 展開/收合「從自煮食譜一鍵匯入食材」面板
-    const toggleRecipeBtn = currentContainer.querySelector("#btn-toggle-recipe-importer");
-    const closeRecipeBtn = currentContainer.querySelector("#btn-close-recipe-importer");
-    if (toggleRecipeBtn) {
-      toggleRecipeBtn.addEventListener("click", async () => {
-        showRecipeImporter = !showRecipeImporter;
-        if (showRecipeImporter) {
-          await this.loadTodayRecipesForQuickImport();
-        }
-        this.render();
-      });
-    }
-    if (closeRecipeBtn) {
-      closeRecipeBtn.addEventListener("click", () => {
-        showRecipeImporter = false;
-        this.render();
-      });
-    }
+    // 11. 匯入食譜食材面板
+    currentContainer.querySelector("#btn-toggle-recipe-importer")?.addEventListener("click", async () => {
+      showRecipeImporter = !showRecipeImporter;
+      if (showRecipeImporter) await this.loadTodayRecipesForQuickImport();
+      this.render();
+    });
+    currentContainer.querySelector("#btn-close-recipe-importer")?.addEventListener("click", () => {
+      showRecipeImporter = false;
+      this.render();
+    });
 
     currentContainer.querySelectorAll("[data-import-recipe]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const recipe = JSON.parse(decodeURIComponent(btn.getAttribute("data-import-recipe")));
         const includeSeasonings = btn.getAttribute("data-include-seasonings") === "true";
-        const targetLocEl = currentContainer.querySelector("#recipe-import-target-loc");
-        const targetLoc = (targetLocEl?.value || "全聯").trim() || "全聯";
+        const targetLoc = (currentContainer.querySelector("#recipe-import-target-loc")?.value || "").trim();
+        const targetMaps = (currentContainer.querySelector("#recipe-import-target-maps")?.value || "").trim();
 
         const res = await fetch("/api/modules/shopping/import-recipe", {
           method: "POST",
@@ -1137,6 +1269,7 @@ export const ShoppingWidget = {
             include_seasonings: includeSeasonings,
             seasonings: recipe.seasonings || [],
             location: targetLoc,
+            google_maps_url: targetMaps,
             urgency: "urgent",
             history_query: historySearchQuery,
           }),
@@ -1146,42 +1279,57 @@ export const ShoppingWidget = {
           shoppingData = json.data;
           activeView = "urgency";
           this.render();
-          showToast(`🥘 已從「${recipe.title}」一鍵匯入 ${json.imported.imported_count} 項食材至待買清單 (@ ${targetLoc})！`);
+          showToast(`已從「${recipe.title}」匯入 ${json.imported.imported_count} 項食材`);
         }
       });
     });
 
-    // 14. 展開/收合「管理常用地點清單」面板
-    const toggleLocBtn = currentContainer.querySelector("#btn-toggle-location-manager");
-    const closeLocBtn = currentContainer.querySelector("#btn-close-location-manager");
-    if (toggleLocBtn) {
-      toggleLocBtn.addEventListener("click", () => {
-        showLocationManager = !showLocationManager;
-        this.render();
-      });
-    }
-    if (closeLocBtn) {
-      closeLocBtn.addEventListener("click", () => {
-        showLocationManager = false;
-        this.render();
-      });
-    }
+    // 12. 常用地點與 Google Maps 管理面板
+    currentContainer.querySelector("#btn-toggle-location-manager")?.addEventListener("click", () => {
+      showLocationManager = !showLocationManager;
+      this.render();
+    });
+    currentContainer.querySelector("#btn-close-location-manager")?.addEventListener("click", () => {
+      showLocationManager = false;
+      this.render();
+    });
 
-    const addManagedLocBtn = currentContainer.querySelector("#btn-add-managed-loc");
-    if (addManagedLocBtn) {
-      addManagedLocBtn.addEventListener("click", async () => {
-        const nameEl = currentContainer.querySelector("#new-managed-loc-name");
-        const urlEl = currentContainer.querySelector("#new-managed-loc-url");
-        const locName = (nameEl?.value || "").trim();
-        if (!locName) return;
+    currentContainer.querySelector("#btn-add-managed-loc")?.addEventListener("click", async () => {
+      const locName = (currentContainer.querySelector("#new-managed-loc-name")?.value || "").trim();
+      const mapsVal = (currentContainer.querySelector("#new-managed-loc-maps")?.value || "").trim();
+      const urlVal = (currentContainer.querySelector("#new-managed-loc-url")?.value || "").trim();
+      if (!locName) return;
 
+      const res = await fetch("/api/modules/shopping/locations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add",
+          name: locName,
+          google_maps_url: mapsVal,
+          search_url_template: urlVal,
+          history_query: historySearchQuery,
+        }),
+      });
+      const json = await res.json();
+      if (json.ok) {
+        shoppingData = json.data;
+        this.render();
+        showToast(`已新增常用地點「${locName}」`);
+      }
+    });
+
+    currentContainer.querySelectorAll("[data-loc-maps-input]").forEach((input) => {
+      input.addEventListener("change", async () => {
+        const locName = input.getAttribute("data-loc-maps-input");
+        const mapsVal = input.value.trim();
         const res = await fetch("/api/modules/shopping/locations", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "add",
+            action: "update_maps",
             name: locName,
-            search_url_template: (urlEl?.value || "").trim(),
+            google_maps_url: mapsVal,
             history_query: historySearchQuery,
           }),
         });
@@ -1189,10 +1337,10 @@ export const ShoppingWidget = {
         if (json.ok) {
           shoppingData = json.data;
           this.render();
-          showToast(`📍 已新增並記憶常用地點：「${locName}」`);
+          showToast(`已更新「${locName}」的 Google Maps 連結`);
         }
       });
-    }
+    });
 
     currentContainer.querySelectorAll("[data-loc-action]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1211,7 +1359,7 @@ export const ShoppingWidget = {
         if (json.ok) {
           shoppingData = json.data;
           this.render();
-          showToast(action === "delete" ? `🗑️ 已移除記憶地點「${locName}」` : `📌 已更新「${locName}」常用釘選狀態`);
+          showToast(action === "delete" ? `已移除記憶地點「${locName}」` : `已更新「${locName}」釘選狀態`);
         }
       });
     });

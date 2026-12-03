@@ -1,1919 +1,434 @@
+/* Modern shadcn/ui + Tailwind CSS Design System Complement */
+
 :root {
-  --bg-page: #f4f7f9;
-  --bg-card: #ffffff;
-  --bg-subtle: #f8fafc;
-  --bg-highlight: #eff6ff;
-  --text-main: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --border-color: #e2e8f0;
-  --primary: #0284c7;
-  --primary-hover: #0369a1;
-  --primary-light: #e0f2fe;
-  --accent: #ea580c;
-  --accent-light: #ffedd5;
-  --success: #059669;
-  --success-light: #d1fae5;
-  --warning: #d97706;
-  --warning-light: #fef3c7;
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.07);
-  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.14);
-  --radius-md: 12px;
-  --radius-lg: 16px;
+  color-scheme: light;
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+.dark {
+  color-scheme: dark;
 }
 
-body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
-  background-color: var(--bg-page);
-  color: var(--text-main);
-  line-height: 1.55;
-  min-height: 100vh;
+/* Custom subtle scrollbars */
+.custom-scrollbar::-webkit-scrollbar,
+.hourly-scroll::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
 }
 
-.container {
-  max-width: 1380px;
-  margin: 0 auto;
-  padding: 0 20px;
+.custom-scrollbar::-webkit-scrollbar-track,
+.hourly-scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-.hidden {
-  display: none !important;
-}
-
-/* 頂部導覽列 */
-.topbar {
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--border-color);
-  position: sticky;
-  top: 0;
-  z-index: 100;
-}
-
-.topbar-inner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-top: 14px;
-  padding-bottom: 14px;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.brand-logo {
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #0284c7, #0d9488);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 1.35rem;
-  box-shadow: var(--shadow-sm);
-}
-
-.brand-title {
-  font-size: 1.2rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.brand-subtitle {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-}
-
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.live-clock {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  padding: 6px 12px;
+.custom-scrollbar::-webkit-scrollbar-thumb,
+.hourly-scroll::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.35);
   border-radius: 999px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--text-secondary);
 }
 
-.clock-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--success);
-  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.2);
+.custom-scrollbar::-webkit-scrollbar-thumb:hover,
+.hourly-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.55);
 }
 
-/* 按鈕樣式 */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 8px 14px;
-  border-radius: 10px;
-  font-size: 0.88rem;
-  font-weight: 600;
-  cursor: pointer;
-  border: 1px solid transparent;
-  transition: all 0.16s ease;
-  text-decoration: none;
-}
-
-.btn-primary {
-  background: var(--primary);
-  color: #fff;
-}
-
-.btn-primary:hover {
-  background: var(--primary-hover);
-}
-
-.btn-outline {
-  background: #fff;
-  border-color: var(--border-color);
-  color: var(--text-main);
-}
-
-.btn-outline:hover {
-  background: var(--bg-subtle);
-  border-color: #cbd5e1;
-}
-
-.btn-sm {
-  padding: 5px 10px;
-  font-size: 0.8rem;
-  border-radius: 8px;
-}
-
-.btn-icon {
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  cursor: pointer;
-  font-size: 1rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.btn-icon:hover {
-  background: #e2e8f0;
-}
-
-/* 儀表板主要版面配置：上方全寬氣象區，下方左右雙欄 */
-.dashboard-layout {
-  padding-top: 22px;
-  padding-bottom: 48px;
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-}
-
-.widget-grid-bottom {
-  display: grid;
-  grid-template-columns: 5fr 7fr;
-  gap: 22px;
-  align-items: start;
-}
-
-.widget-slot-extensions {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 18px;
-}
-
-/* 卡片共用樣式 */
-.widget-card {
-  background: var(--bg-card);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-color);
-  box-shadow: var(--shadow-md);
+/* Reusable semantic component primitives */
+.ui-card {
+  background: #ffffff;
+  border: 1px solid rgba(228, 228, 231, 0.9);
+  border-radius: 1rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.widget-header {
-  padding: 18px 22px;
-  border-bottom: 1px solid var(--border-color);
+.dark .ui-card {
+  background: #18181b;
+  border-color: rgba(39, 39, 42, 0.95);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.ui-card-header {
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid rgba(228, 228, 231, 0.75);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 0.75rem;
   flex-wrap: wrap;
 }
 
-.widget-title-group {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.dark .ui-card-header {
+  border-bottom-color: rgba(39, 39, 42, 0.85);
 }
 
-.widget-icon {
-  font-size: 1.4rem;
+.ui-card-body {
+  padding: 1.25rem;
 }
 
-.widget-title {
-  font-size: 1.08rem;
-  font-weight: 700;
-}
-
-.widget-subtitle {
-  font-size: 0.8rem;
-  color: var(--text-muted);
-}
-
-.widget-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.widget-body {
-  padding: 20px 22px;
-}
-
-.widget-footer {
-  padding: 10px 22px;
-  background: var(--bg-subtle);
-  border-top: 1px solid var(--border-color);
-  font-size: 0.76rem;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-/* 標籤 Badge */
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  border-radius: 999px;
+.ui-card-footer {
+  padding: 0.65rem 1.25rem;
+  border-top: 1px solid rgba(228, 228, 231, 0.75);
+  background: rgba(250, 250, 250, 0.85);
   font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.badge-info {
-  background: var(--primary-light);
-  color: var(--primary-hover);
-}
-
-.badge-accent {
-  background: var(--accent-light);
-  color: var(--accent);
-}
-
-.badge-success {
-  background: var(--success-light);
-  color: var(--success);
-}
-
-.badge-warning {
-  background: var(--warning-light);
-  color: var(--warning);
-}
-
-/* ==========================================
-   模組 1：中央氣象署 (CWA) 天氣預報樣式
-   ========================================== */
-.weather-top-grid {
-  display: grid;
-  grid-template-columns: 310px 1fr;
-  gap: 20px;
-  align-items: stretch;
-}
-
-.weather-current-box {
-  background: linear-gradient(135deg, #0284c7 0%, #0f766e 100%);
-  color: #fff;
-  padding: 20px;
-  border-radius: var(--radius-md);
+  color: #71717a;
   display: flex;
-  flex-direction: column;
+  align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
-.weather-loc-badge {
+.dark .ui-card-footer {
+  border-top-color: rgba(39, 39, 42, 0.85);
+  background: rgba(9, 9, 11, 0.45);
+  color: #a1a1aa;
+}
+
+/* Top Navigation Pills */
+.nav-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: rgba(255, 255, 255, 0.18);
-  padding: 4px 11px;
-  border-radius: 999px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  width: fit-content;
-}
-
-.weather-main-temp {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.weather-big-icon {
-  font-size: 3.1rem;
-  line-height: 1;
-}
-
-.weather-big-deg {
-  font-size: 2.7rem;
-  font-weight: 800;
-  line-height: 1;
-}
-
-.weather-cond-text {
-  font-size: 0.95rem;
-  opacity: 0.92;
-  margin-top: 4px;
-}
-
-.weather-metrics-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  background: rgba(0, 0, 0, 0.16);
-  padding: 11px;
-  border-radius: 10px;
-  font-size: 0.8rem;
-}
-
-.weather-metric-item span {
-  display: block;
-  opacity: 0.78;
-  font-size: 0.73rem;
-}
-
-.weather-metric-item strong {
-  font-size: 0.88rem;
-}
-
-.weather-tabs-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.tab-group {
-  display: inline-flex;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  padding: 3px;
-  border-radius: 10px;
-  gap: 3px;
-}
-
-.tab-btn {
-  border: none;
-  background: transparent;
-  padding: 6px 13px;
-  border-radius: 7px;
-  font-size: 0.83rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all 0.15s;
-}
-
-.tab-btn.active {
-  background: #fff;
-  color: var(--primary);
-  box-shadow: var(--shadow-sm);
-}
-
-/* 逐時預報橫向捲軸 */
-.hourly-scroll {
-  display: flex;
-  gap: 10px;
-  overflow-x: auto;
-  padding-bottom: 8px;
-  scrollbar-width: thin;
-}
-
-.hourly-item {
-  min-width: 106px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: 11px;
-  padding: 11px 10px;
-  text-align: center;
-  flex-shrink: 0;
-  transition: transform 0.15s, border-color 0.15s;
-}
-
-.hourly-item:hover {
-  border-color: var(--primary);
-  transform: translateY(-2px);
-}
-
-.hourly-date-tag {
-  font-size: 0.7rem;
-  color: var(--text-muted);
-  display: block;
-}
-
-.hourly-time {
-  font-weight: 700;
-  font-size: 0.88rem;
-  margin-bottom: 4px;
-}
-
-.hourly-icon {
-  font-size: 1.55rem;
-  margin: 4px 0;
-}
-
-.hourly-temp {
-  font-size: 1.05rem;
-  font-weight: 800;
-  color: var(--text-main);
-}
-
-.hourly-rain {
-  font-size: 0.75rem;
-  color: var(--primary);
-  font-weight: 600;
-  margin-top: 4px;
-}
-
-.hourly-wind {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
-
-/* 每週 7 天預報網格 */
-.weekly-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(120px, 1fr));
-  gap: 10px;
-  overflow-x: auto;
-}
-
-.weekly-card {
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: 11px;
-  padding: 12px 10px;
-  text-align: center;
-}
-
-.weekly-day {
-  font-weight: 700;
-  font-size: 0.9rem;
-}
-
-.weekly-date {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-}
-
-.weekly-icon {
-  font-size: 1.7rem;
-  margin: 6px 0;
-}
-
-.weekly-temps {
-  font-weight: 800;
-  font-size: 0.95rem;
-  margin: 4px 0;
-}
-
-.weekly-temps .low {
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.weekly-meta {
-  font-size: 0.74rem;
-  color: var(--text-secondary);
-  margin-top: 4px;
-}
-
-/* ==========================================
-   模組 2：住家周邊外食三選一樣式
-   ========================================== */
-.dining-schedule-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  padding: 9px 13px;
-  border-radius: 10px;
-  margin-bottom: 14px;
-  font-size: 0.8rem;
-  color: var(--text-secondary);
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.dining-cards-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.place-card {
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  padding: 15px 16px;
-  background: #fff;
-  transition: all 0.16s ease;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  position: relative;
-}
-
-.place-card:hover {
-  border-color: var(--primary);
-  box-shadow: var(--shadow-sm);
-}
-
-.place-card-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.place-rank-num {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--primary-light);
-  color: var(--primary-hover);
-  font-weight: 800;
-  font-size: 0.8rem;
-  margin-right: 6px;
-}
-
-.place-name {
-  font-size: 1.02rem;
-  font-weight: 700;
-  color: var(--text-main);
-}
-
-.place-category {
-  font-size: 0.8rem;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
-
-.place-rating-badge {
-  background: #fef3c7;
-  color: #b45309;
-  font-weight: 700;
-  font-size: 0.82rem;
-  padding: 4px 9px;
-  border-radius: 8px;
-  white-space: nowrap;
-}
-
-.place-meta-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  font-size: 0.81rem;
-  color: var(--text-secondary);
-}
-
-.place-status-open {
-  color: var(--success);
-  font-weight: 600;
-}
-
-.place-card-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border-color);
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.place-address {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-}
-
-/* ==========================================
-   模組 3：每兩小時自煮正餐推薦與歷史紀錄樣式
-   ========================================== */
-.recipes-Grid {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.recipe-item-card {
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  padding: 14px 16px;
-  background: #fff;
-  cursor: pointer;
-  transition: all 0.16s ease;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.recipe-item-card:hover {
-  border-color: var(--accent);
-  background: #fffaf5;
-  transform: translateX(3px);
-}
-
-.recipe-item-left {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.recipe-index-circle {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  background: var(--accent-light);
-  color: var(--accent);
-  font-weight: 800;
-  font-size: 0.9rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.recipe-item-title {
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--text-main);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.recipe-item-sub {
-  font-size: 0.82rem;
-  color: var(--text-secondary);
-  margin-top: 2px;
-}
-
-.recipe-tags-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 7px;
-}
-
-.recipe-tag {
-  font-size: 0.73rem;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  color: var(--text-secondary);
-}
-
-.recipe-item-right {
-  text-align: right;
-  flex-shrink: 0;
-}
-
-/* 今日歷史紀錄時間軸 */
-.history-timeline {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  max-height: 560px;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-
-.timeline-batch {
-  border-left: 3px solid var(--primary);
-  padding-left: 14px;
-  position: relative;
-}
-
-.timeline-batch-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-  gap: 8px;
-}
-
-.timeline-slot-badge {
-  background: var(--primary);
-  color: #fff;
-  font-weight: 700;
-  font-size: 0.78rem;
-  padding: 3px 10px;
-  border-radius: 999px;
-}
-
-.timeline-recipes-chips {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 8px;
-}
-
-.timeline-recipe-chip {
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: 9px;
-  padding: 9px 11px;
-  cursor: pointer;
-  transition: all 0.15s;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.timeline-recipe-chip:hover {
-  border-color: var(--accent);
-  background: #fff7ed;
-}
-
-.timeline-recipe-chip.is-favorited-chip {
-  border-color: #fda4af;
-  background: #fff1f2;
-}
-
-.timeline-chip-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.btn-chip-fav {
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  font-size: 0.92rem;
-  line-height: 1;
-  padding: 2px 3px;
-  border-radius: 6px;
-  flex-shrink: 0;
-  transition: transform 0.14s ease, background-color 0.14s ease;
-}
-
-.btn-chip-fav:hover {
-  background: rgba(244, 63, 94, 0.12);
-  transform: scale(1.12);
-}
-
-/* 模組 3 新增：分頁列、我的最愛與食材產食譜樣式 */
-.recipes-tab-group {
-  flex-wrap: wrap;
-}
-
-.recipe-subhint-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.recipe-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.btn-fav-toggle.is-favorited {
-  background: #fff1f2;
-  border-color: #fda4af;
-  color: #be123c;
-}
-
-.btn-fav-toggle.is-favorited:hover {
-  background: #ffe4e6;
-  border-color: #fb7185;
-}
-
-.recipe-item-card.is-favorited-card {
-  border-color: #fecdd3;
-}
-
-.recipe-index-circle.is-fav-circle {
-  background: #ffe4e6;
-  color: #e11d48;
-  font-size: 0.95rem;
-}
-
-.recipe-fav-meta {
-  font-size: 0.74rem;
-  color: #be123c;
-  margin-top: 3px;
+  gap: 0.375rem;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.625rem;
+  font-size: 0.8125rem;
   font-weight: 500;
-}
-
-.recipe-tag-matched {
-  background: #ecfdf5;
-  border-color: #a7f3d0;
-  color: #047857;
-  font-weight: 600;
-}
-
-.recipe-fav-banner {
-  background: linear-gradient(135deg, #fff1f2 0%, #fff7ed 100%);
-  border: 1px solid #fecdd3;
-  border-radius: 12px;
-  padding: 12px 15px;
-  margin-bottom: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.fav-search-wrap {
-  min-width: 210px;
-  flex: 0 1 260px;
-}
-
-.recipe-empty-state {
-  text-align: center;
-  padding: 28px 18px;
-  background: var(--bg-subtle);
-  border: 1px dashed var(--border-color);
-  border-radius: 12px;
-  color: var(--text-main);
-}
-
-/* 輸入食材產出食譜面板 */
-.recipe-ingredients-panel {
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  padding: 14px 16px;
-  margin-bottom: 16px;
-}
-
-.ingredients-input-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.quick-ing-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.quick-ing-label {
-  font-size: 0.76rem;
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.quick-ing-chip {
-  border: 1px solid var(--border-color);
-  background: #fff;
-  color: var(--text-secondary);
-  font-size: 0.75rem;
-  font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.quick-ing-chip:hover {
-  border-color: var(--primary);
-  background: var(--primary-light);
-  color: var(--primary-hover);
-}
-
-.ingredients-options-row {
-  display: grid;
-  grid-template-columns: 120px 1fr auto;
-  gap: 10px;
-  align-items: end;
-}
-
-.ingredients-submit-wrap {
-  display: flex;
-  align-items: flex-end;
-}
-
-.custom-result-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  background: #f0f9ff;
-  border: 1px solid #bae6fd;
-  border-radius: 10px;
-}
-
-.custom-result-ings {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.custom-history-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.custom-history-label {
-  font-size: 0.76rem;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.custom-history-chips {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.custom-history-chip-wrap {
-  display: inline-flex;
-  align-items: center;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.custom-history-chip-wrap.active {
-  background: var(--primary-light);
-  border-color: var(--primary);
-}
-
-.custom-history-chip-btn {
-  border: none;
-  background: transparent;
-  padding: 3px 9px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-secondary);
+  color: #52525b;
+  transition: all 0.15s ease;
   cursor: pointer;
 }
 
-.custom-history-chip-wrap.active .custom-history-chip-btn {
-  color: var(--primary-hover);
+.nav-pill:hover {
+  color: #18181b;
 }
 
-.custom-history-chip-del {
-  border: none;
-  background: transparent;
-  padding: 3px 7px 3px 2px;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  cursor: pointer;
+.nav-pill.active {
+  background: #ffffff;
+  color: #09090b;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.custom-history-chip-del:hover {
-  color: #dc2626;
+.dark .nav-pill {
+  color: #a1a1aa;
 }
 
-.modal-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.dark .nav-pill:hover {
+  color: #f4f4f5;
 }
 
-/* 食譜詳細彈出視窗 Modal */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(4px);
-  z-index: 500;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
+.dark .nav-pill.active {
+  background: #27272a;
+  color: #fafafa;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
-.modal-card {
-  background: #fff;
-  border-radius: var(--radius-lg);
-  width: 100%;
-  max-width: 560px;
-  max-height: 90vh;
+/* Mobile bottom nav */
+.mobile-nav-btn {
   display: flex;
   flex-direction: column;
-  box-shadow: var(--shadow-lg);
-  overflow: hidden;
-}
-
-.modal-card.modal-lg {
-  max-width: 760px;
-}
-
-.modal-header {
-  padding: 18px 24px;
-  border-bottom: 1px solid var(--border-color);
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.modal-title {
-  font-size: 1.25rem;
-  font-weight: 800;
-  margin-top: 4px;
-}
-
-.modal-subtitle {
-  font-size: 0.85rem;
-  color: var(--text-secondary);
-}
-
-.modal-body {
-  padding: 20px 24px;
-  overflow-y: auto;
-}
-
-.modal-footer {
-  padding-top: 16px;
-  margin-top: 16px;
-  border-top: 1px solid var(--border-color);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.recipe-detail-summary {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  padding: 12px;
-  border-radius: 12px;
-  margin-bottom: 18px;
-  text-align: center;
-}
-
-.recipe-detail-summary div span {
-  display: block;
-  font-size: 0.74rem;
-  color: var(--text-muted);
-}
-
-.recipe-detail-summary div strong {
-  font-size: 0.95rem;
-  color: var(--text-main);
-}
-
-.recipe-two-cols {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.recipe-list-box {
-  background: #fff;
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  padding: 14px 16px;
-}
-
-.recipe-list-box h4 {
-  font-size: 0.92rem;
-  margin-bottom: 10px;
-  color: var(--primary-hover);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ing-row {
-  display: flex;
-  justify-content: space-between;
-  padding: 6px 0;
-  border-bottom: 1px dashed var(--border-color);
-  font-size: 0.86rem;
-}
-
-.ing-row:last-child {
-  border-bottom: none;
-}
-
-.ing-amount {
-  font-weight: 700;
-  color: var(--text-main);
-}
-
-.steps-box {
-  margin-bottom: 16px;
-}
-
-.steps-box h4 {
-  font-size: 0.96rem;
-  margin-bottom: 10px;
-}
-
-.step-item {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 10px;
-  font-size: 0.9rem;
-}
-
-.step-num {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--primary);
-  color: #fff;
-  font-size: 0.78rem;
-  font-weight: 700;
-  display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.fire-tips-box {
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
-  border-left: 4px solid var(--accent);
-  padding: 13px 16px;
-  border-radius: 10px;
-  font-size: 0.88rem;
-  color: #9a3412;
-}
-
-/* 表單樣式 */
-.form-row-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  margin-bottom: 14px;
-}
-
-.form-row-3 {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.form-group label {
-  display: block;
-  font-size: 0.82rem;
-  font-weight: 600;
-  margin-bottom: 5px;
-  color: var(--text-secondary);
-}
-
-.form-control {
-  width: 100%;
-  padding: 8px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  font-size: 0.9rem;
-  background: #fff;
-}
-
-.form-hint-box {
-  background: var(--bg-highlight);
-  border: 1px solid #bae6fd;
-  padding: 10px 13px;
-  border-radius: 9px;
-  font-size: 0.8rem;
-  color: #0369a1;
-  margin-bottom: 14px;
-}
-
-/* 區網連線提示膠囊 */
-.lan-connect-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  color: #166534;
-  padding: 6px 12px;
-  border-radius: 999px;
-  font-size: 0.8rem;
-}
-
-.badge-danger-soft {
-  background: #fee2e2;
-  color: #dc2626;
-}
-
-.badge-outline-loc {
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  color: var(--text-secondary);
-}
-
-.btn-success-soft {
-  background: #ecfdf5;
-  border-color: #a7f3d0;
-  color: #047857;
-}
-
-.btn-success-soft:hover {
-  background: #d1fae5;
-  border-color: #6ee7b7;
-}
-
-/* 食譜 Modal 內的一鍵匯入採買列 */
-.recipe-import-banner {
-  background: #f0f9ff;
-  border: 1px solid #bae6fd;
-  border-radius: 12px;
-  padding: 12px 16px;
-  margin-bottom: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-/* ==========================================
-   模組 4：全方位智慧採買清單模組樣式
-   ========================================== */
-.shopping-subpanel {
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  padding: 14px 16px;
-  margin-bottom: 16px;
-}
-
-.shopping-subpanel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.recipe-import-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 10px;
-}
-
-.recipe-import-chip {
-  background: #fff;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  padding: 10px 13px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.managed-loc-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: 8px;
-}
-
-.managed-loc-card {
-  background: #fff;
-  border: 1px solid var(--border-color);
-  border-radius: 9px;
-  padding: 8px 11px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 0.84rem;
-}
-
-.managed-loc-card.pinned {
-  border-color: #93c5fd;
-  background: #f8fafc;
-}
-
-.shopping-add-box {
-  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  padding: 16px 18px;
-  margin-bottom: 18px;
-}
-
-.shopping-form-grid {
-  display: grid;
-  grid-template-columns: 2.2fr 1.2fr 1.4fr 1.5fr 1.3fr auto;
-  gap: 12px;
-  align-items: end;
-}
-
-.shopping-form-grid label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: var(--text-secondary);
-  margin-bottom: 5px;
-  gap: 6px;
-}
-
-.auto-cat-hint {
-  font-size: 0.72rem;
-  color: var(--primary);
-  font-weight: 600;
-  background: var(--primary-light);
-  padding: 1px 7px;
-  border-radius: 999px;
-}
-
-.shopping-quick-loc-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed #cbd5e1;
-  flex-wrap: wrap;
-}
-
-.quick-loc-label {
-  font-size: 0.76rem;
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.quick-loc-chips {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.loc-quick-chip {
-  border: 1px solid var(--border-color);
-  background: #fff;
-  color: var(--text-secondary);
-  font-size: 0.76rem;
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: all 0.14s;
-}
-
-.loc-quick-chip:hover {
-  border-color: var(--primary);
-  color: var(--primary);
-  background: var(--primary-light);
-}
-
-.loc-quick-chip.is-online {
-  border-color: #fed7aa;
-  background: #fff7ed;
-  color: #c2410c;
-}
-
-.loc-quick-chip.is-online:hover {
-  background: #ffedd5;
-  border-color: #ea580c;
-}
-
-.shopping-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 16px;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.filter-pills-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.filter-pill {
-  border: 1px solid var(--border-color);
-  background: #fff;
-  color: var(--text-secondary);
-  padding: 4px 11px;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.14s;
-}
-
-.filter-pill:hover {
-  border-color: var(--primary);
-}
-
-.filter-pill.active {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: #fff;
-}
-
-.shopping-group-section {
-  margin-bottom: 18px;
-}
-
-.shopping-group-section:last-child {
-  margin-bottom: 0;
-}
-
-.shopping-group-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 14px;
-  border-radius: 10px;
-  margin-bottom: 10px;
-  font-size: 0.88rem;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.urgency-group-urgent {
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  color: #991b1b;
-}
-
-.urgency-group-normal {
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #92400e;
-}
-
-.urgency-group-low {
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  color: #166534;
-}
-
-.group-count-pill {
-  display: inline-block;
-  background: rgba(255, 255, 255, 0.75);
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  margin-left: 6px;
-}
-
-.group-desc-text {
-  font-size: 0.77rem;
-  opacity: 0.85;
-}
-
-.shopping-items-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.shopping-item-row {
-  background: #fff;
-  border: 1px solid var(--border-color);
-  border-left-width: 4px;
-  border-radius: 12px;
-  padding: 12px 15px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+  gap: 2px;
+  padding: 6px 4px;
+  border-radius: 0.625rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: #71717a;
   transition: all 0.15s ease;
 }
 
-.shopping-item-row:hover {
-  box-shadow: var(--shadow-sm);
-  border-color: #cbd5e1;
+.mobile-nav-btn.active {
+  color: #09090b;
+  background: #f4f4f5;
+  font-weight: 600;
 }
 
-.urgency-border-urgent {
-  border-left-color: #ef4444 !important;
+.dark .mobile-nav-btn {
+  color: #a1a1aa;
 }
 
-.urgency-border-normal {
-  border-left-color: #f59e0b !important;
+.dark .mobile-nav-btn.active {
+  color: #fafafa;
+  background: #27272a;
 }
 
-.urgency-border-low {
-  border-left-color: #10b981 !important;
-}
-
-.shopping-item-main {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  flex: 1;
-}
-
-.shopping-check-circle {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 2px solid #94a3b8;
-  background: #fff;
-  color: transparent;
-  font-weight: 800;
-  font-size: 0.85rem;
-  cursor: pointer;
-  display: flex;
+/* Icon Button */
+.icon-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
-  margin-top: 3px;
-  transition: all 0.15s;
-}
-
-.shopping-check-circle:hover {
-  border-color: var(--success);
-  background: var(--success-light);
-  color: var(--success);
-}
-
-.shopping-item-info {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  flex: 1;
-}
-
-.shopping-item-title-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.shopping-item-name {
-  font-size: 0.98rem;
-  color: var(--text-main);
-}
-
-.shopping-item-note {
-  font-size: 0.8rem;
-  color: var(--text-secondary);
-  background: var(--bg-subtle);
-  padding: 2px 8px;
-  border-radius: 6px;
-}
-
-/* 網購快速搜尋連結按鈕 */
-.online-search-link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
-  border: 1px solid #fdba74;
-  color: #c2410c;
-  font-size: 0.76rem;
-  font-weight: 700;
-  padding: 3px 10px;
-  border-radius: 999px;
-  text-decoration: none;
-  transition: all 0.15s;
-}
-
-.online-search-link-btn:hover {
-  background: #ea580c;
-  border-color: #ea580c;
-  color: #fff;
-  transform: translateY(-1px);
-}
-
-.shopping-item-meta-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.inline-meta-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  padding: 2px 7px;
-}
-
-.inline-select {
-  border: none;
-  background: transparent;
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-secondary);
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 0.625rem;
+  border: 1px solid #e4e4e7;
+  background: #ffffff;
+  color: #3f3f46;
+  transition: all 0.15s ease;
   cursor: pointer;
-  padding: 2px 2px;
 }
 
-.inline-loc-input {
-  border: none;
-  background: transparent;
-  font-size: 0.78rem;
+.icon-btn:hover {
+  background: #f4f4f5;
+  color: #09090b;
+}
+
+.dark .icon-btn {
+  border-color: #27272a;
+  background: #18181b;
+  color: #d4d4d8;
+}
+
+.dark .icon-btn:hover {
+  background: #27272a;
+  color: #fafafa;
+}
+
+/* Form Controls */
+.form-label {
+  display: block;
+  font-size: 0.75rem;
   font-weight: 600;
-  color: var(--text-main);
-  width: 112px;
-  padding: 2px 4px;
+  color: #52525b;
+  margin-bottom: 0.375rem;
 }
 
-.inline-loc-input:focus {
+.dark .form-label {
+  color: #a1a1aa;
+}
+
+.ui-input {
+  width: 100%;
+  height: 2.375rem;
+  padding: 0 0.75rem;
+  border-radius: 0.625rem;
+  border: 1px solid #e4e4e7;
+  background: #ffffff;
+  color: #18181b;
+  font-size: 0.875rem;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
   outline: none;
-  background: #fff;
-  border-radius: 4px;
 }
 
-.auto-tag {
-  font-size: 0.68rem;
-  background: var(--primary-light);
-  color: var(--primary-hover);
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-weight: 600;
+.ui-input:focus {
+  border-color: #18181b;
+  box-shadow: 0 0 0 3px rgba(24, 24, 27, 0.08);
 }
 
-.shopping-item-actions {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
+.dark .ui-input {
+  border-color: #27272a;
+  background: #09090b;
+  color: #fafafa;
 }
 
-.purchase-price-group {
+.dark .ui-input:focus {
+  border-color: #a1a1aa;
+  box-shadow: 0 0 0 3px rgba(244, 244, 245, 0.1);
+}
+
+/* Primary & Secondary Buttons */
+.ui-btn-primary {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--border-color);
-  background: var(--bg-subtle);
-  border-radius: 8px;
-  padding: 2px 7px;
-}
-
-.currency-prefix {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  font-weight: 700;
-  margin-right: 4px;
-}
-
-.purchase-price-input {
-  border: none;
-  background: transparent;
-  width: 68px;
-  font-size: 0.8rem;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 2.375rem;
+  padding: 0 0.95rem;
+  border-radius: 0.625rem;
+  background: #18181b;
+  color: #ffffff;
+  font-size: 0.8125rem;
   font-weight: 600;
-  color: var(--text-main);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
 }
 
-.purchase-price-input:focus {
-  outline: none;
+.ui-btn-primary:hover {
+  background: #27272a;
 }
 
-/* 依購買地點分組檢視網格 */
-.location-groups-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
-  gap: 16px;
+.ui-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
-.location-group-card {
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  background: var(--bg-subtle);
-  padding: 14px;
+.dark .ui-btn-primary {
+  background: #fafafa;
+  color: #09090b;
 }
 
-.location-group-header {
-  display: flex;
+.dark .ui-btn-primary:hover {
+  background: #e4e4e7;
+}
+
+.ui-btn-secondary {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border-color);
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.location-group-title {
-  font-size: 1.02rem;
-  font-weight: 800;
-}
-
-/* 採買歷史紀錄樣式 */
-.history-spend-badge {
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  color: #166534;
-  padding: 5px 12px;
-  border-radius: 999px;
-  font-size: 0.82rem;
-}
-
-.history-search-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  flex-wrap: wrap;
-}
-
-.history-items-list {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.history-item-row {
-  background: #fff;
-  border: 1px solid var(--border-color);
-  border-radius: 11px;
-  padding: 11px 15px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.history-item-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.history-date-badge {
+  justify-content: center;
+  gap: 0.375rem;
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  border-radius: 0.625rem;
+  border: 1px solid #e4e4e7;
+  background: #ffffff;
+  color: #27272a;
   font-size: 0.78rem;
-  font-weight: 700;
-  color: var(--text-secondary);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  padding: 3px 9px;
-  border-radius: 7px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
 }
 
-.history-item-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.ui-btn-secondary:hover {
+  background: #f4f4f5;
+  border-color: #d4d4d8;
+}
+
+.dark .ui-btn-secondary {
+  border-color: #27272a;
+  background: #18181b;
+  color: #e4e4e7;
+}
+
+.dark .ui-btn-secondary:hover {
+  background: #27272a;
+  border-color: #3f3f46;
+}
+
+/* Segmented Tabs inside widgets */
+.seg-tabs {
+  display: inline-flex;
   flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 0.75rem;
+  background: #f4f4f5;
+  border: 1px solid rgba(228, 228, 231, 0.6);
 }
 
-.shopping-empty-state {
-  text-align: center;
-  padding: 32px 20px;
-  background: var(--bg-subtle);
-  border: 1px dashed var(--border-color);
-  border-radius: 12px;
+.dark .seg-tabs {
+  background: #09090b;
+  border-color: #27272a;
 }
 
-/* 通知 Toast */
-.toast-container {
-  position: fixed;
-  bottom: 20px;
-  right: 20px;
-  z-index: 900;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.seg-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: #52525b;
+  cursor: pointer;
+  transition: all 0.15s ease;
 }
 
-.toast {
-  background: #0f172a;
-  color: #fff;
-  padding: 11px 16px;
-  border-radius: 10px;
-  font-size: 0.86rem;
-  box-shadow: var(--shadow-lg);
-  animation: fadeIn 0.2s ease;
+.seg-tab:hover {
+  color: #18181b;
 }
 
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+.seg-tab.active {
+  background: #ffffff;
+  color: #09090b;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-/* 響應式設計 (RWD) */
-@media (max-width: 1060px) {
-  .weather-top-grid {
-    grid-template-columns: 1fr;
+.dark .seg-tab {
+  color: #a1a1aa;
+}
+
+.dark .seg-tab:hover {
+  color: #f4f4f5;
+}
+
+.dark .seg-tab.active {
+  background: #27272a;
+  color: #fafafa;
+}
+
+/* View Focus Layout Rules */
+#dashboard-main[data-active-view="weather"] #middle-grid,
+#dashboard-main[data-active-view="weather"] #widget-slot-extensions,
+#dashboard-main[data-active-view="weather"] #widget-slot-market {
+  display: none;
+}
+
+#dashboard-main[data-active-view="dining"] #widget-slot-top,
+#dashboard-main[data-active-view="dining"] #widget-slot-right,
+#dashboard-main[data-active-view="dining"] #widget-slot-extensions,
+#dashboard-main[data-active-view="dining"] #widget-slot-market {
+  display: none;
+}
+
+#dashboard-main[data-active-view="dining"] #middle-grid {
+  display: block;
+}
+
+#dashboard-main[data-active-view="recipes"] #widget-slot-top,
+#dashboard-main[data-active-view="recipes"] #widget-slot-left,
+#dashboard-main[data-active-view="recipes"] #widget-slot-extensions,
+#dashboard-main[data-active-view="recipes"] #widget-slot-market {
+  display: none;
+}
+
+#dashboard-main[data-active-view="recipes"] #middle-grid {
+  display: block;
+}
+
+#dashboard-main[data-active-view="shopping"] #widget-slot-top,
+#dashboard-main[data-active-view="shopping"] #middle-grid,
+#dashboard-main[data-active-view="shopping"] #widget-slot-market {
+  display: none;
+}
+
+#dashboard-main[data-active-view="market"] #widget-slot-top,
+#dashboard-main[data-active-view="market"] #middle-grid,
+#dashboard-main[data-active-view="market"] #widget-slot-extensions {
+  display: none;
+}
+
+/* Market Price Mobile Touch Polish (375px single-hand friendly) */
+.market-chips-scroll {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.market-chips-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Modal & Toast Animations */
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
   }
-  .widget-grid-bottom {
-    grid-template-columns: 1fr;
-  }
-  .shopping-form-grid {
-    grid-template-columns: 1fr 1fr;
-  }
-  .location-groups-grid {
-    grid-template-columns: 1fr;
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
-@media (max-width: 640px) {
-  .recipe-two-cols,
-  .form-row-2,
-  .form-row-3,
-  .shopping-form-grid,
-  .ingredients-options-row {
-    grid-template-columns: 1fr;
+.animate-modal-in {
+  animation: modalIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
   }
-  .ingredients-submit-wrap .btn {
-    width: 100%;
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
-  .fav-search-wrap {
-    width: 100%;
-    flex: 1 1 100%;
-  }
-  .modal-header {
-    flex-wrap: wrap;
-  }
-  .recipe-detail-summary {
-    grid-template-columns: 1fr 1fr;
-  }
-  .recipe-item-card,
-  .shopping-item-row,
-  .history-item-row {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .recipe-item-right,
-  .shopping-item-actions,
-  .history-item-right {
-    width: 100%;
-    justify-content: flex-start;
-  }
+}
+
+.toast-item {
+  pointer-events: auto;
+  animation: toastIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }

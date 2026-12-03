@@ -1,21 +1,23 @@
 /**
  * 個人每日生活與飲食儀表板 - 前端主入口 (main.js)
- * 負責：
- * 1. 初始化並註冊三大核心 Widget 模組（氣象、外食三選一、每兩小時自煮食譜）
- * 2. 管理全域設定 Modal（預設新竹縣竹東鎮，支援儲存於 LocalStorage 與 SQLite）
- * 3. 管理 Widget / Plugin 擴充架構預覽 Modal（展示如何一鍵開啟待辦/採買清單或高鐵時刻表模組）
+ * - 現代化分頁聚焦檢視 (總覽 / 天氣 / 外食 / 自煮食譜 / 智慧採買)
+ * - 淺色 / 深色模式切換
+ * - 全域地點與住家座標設定 (同步 LocalStorage 與 SQLite)
+ * - 系統狀態與模組管理 Modal
  */
-import { widgetRegistry, showToast } from "./core/widgetRegistry.js";
+import { widgetRegistry, showToast, refreshIcons } from "./core/widgetRegistry.js";
 import { WeatherWidget } from "./widgets/weatherWidget.js";
 import { DiningWidget } from "./widgets/diningWidget.js";
 import { RecipesWidget } from "./widgets/recipesWidget.js";
 import { ShoppingWidget } from "./widgets/shoppingWidget.js";
+import { MarketPriceWidget } from "./widgets/marketPriceWidget.js";
 
-// 註冊四大核心與擴充生活模組
+// 註冊五大核心模組
 widgetRegistry.register(WeatherWidget);
 widgetRegistry.register(DiningWidget);
 widgetRegistry.register(RecipesWidget);
 widgetRegistry.register(ShoppingWidget);
+widgetRegistry.register(MarketPriceWidget);
 
 let globalContext = {
   settings: null,
@@ -25,6 +27,14 @@ let globalContext = {
     await refreshAllContextAndWidgets();
   },
 };
+
+function updateHeaderLocationLabel() {
+  const el = document.getElementById("header-location-label");
+  const s = globalContext.settings;
+  if (el && s) {
+    el.textContent = `${s.county}${s.town} • 半徑 ${(s.radius / 1000).toFixed(1)} km`;
+  }
+}
 
 async function fetchInitialContext() {
   const [settingsRes, statusRes] = await Promise.all([
@@ -38,16 +48,11 @@ async function fetchInitialContext() {
   globalContext.locations = settingsData.locations;
   globalContext.systemStatus = statusData;
 
+  updateHeaderLocationLabel();
+
   const pluginCountEl = document.getElementById("plugin-count");
   if (pluginCountEl) {
     pluginCountEl.textContent = String(widgetRegistry.listWidgets().length);
-  }
-
-  const lanUrlEl = document.getElementById("lan-url-text");
-  if (lanUrlEl && statusData?.network) {
-    const net = statusData.network;
-    const primaryLanUrl = (net.lan_urls && net.lan_urls[0]) || net.bind_url || `http://0.0.0.0:${net.port || 8000}`;
-    lanUrlEl.textContent = primaryLanUrl.replace(/^http:\/\//, "");
   }
 
   // 若 LocalStorage 尚無紀錄，寫入預設值（新竹縣竹東鎮）
@@ -57,6 +62,11 @@ async function fetchInitialContext() {
     localStorage.setItem("pref_lat", String(globalContext.settings.lat));
     localStorage.setItem("pref_lng", String(globalContext.settings.lng));
     localStorage.setItem("pref_radius", String(globalContext.settings.radius));
+  }
+
+  // 清除舊版曾自動記憶為「全聯」的殘留預設值，確保採買地點絕不預設為全聯
+  if (localStorage.getItem("pref_shopping_location") === "全聯") {
+    localStorage.removeItem("pref_shopping_location");
   }
 }
 
@@ -78,13 +88,47 @@ function startLiveClock() {
     const timeStr = now.toLocaleTimeString("zh-TW", {
       hour: "2-digit",
       minute: "2-digit",
-      second: "2-digit",
       hour12: false,
     });
     el.textContent = `${dateStr} ${timeStr}`;
   };
   update();
-  setInterval(update, 1000);
+  setInterval(update, 10000);
+}
+
+function initViewNavigation() {
+  const mainEl = document.getElementById("dashboard-main");
+  const navButtons = document.querySelectorAll("[data-view-nav]");
+  const savedView = localStorage.getItem("dashboard_active_view") || "overview";
+
+  const applyView = (viewName) => {
+    if (!mainEl) return;
+    mainEl.setAttribute("data-active-view", viewName);
+    localStorage.setItem("dashboard_active_view", viewName);
+    navButtons.forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-view-nav") === viewName);
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  applyView(savedView);
+
+  navButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-view-nav");
+      if (target) applyView(target);
+    });
+  });
+}
+
+function initThemeToggle() {
+  const btn = document.getElementById("btn-toggle-theme");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const isDark = document.documentElement.classList.toggle("dark");
+    localStorage.setItem("theme_mode", isDark ? "dark" : "light");
+    refreshIcons();
+  });
 }
 
 function initSettingsModal() {
@@ -117,6 +161,7 @@ function initSettingsModal() {
     lngInput.value = s.lng;
     radiusInput.value = s.radius;
     modal.classList.remove("hidden");
+    refreshIcons();
   });
 
   closeBtn.addEventListener("click", () => modal.classList.add("hidden"));
@@ -176,7 +221,7 @@ function initSettingsModal() {
 
     modal.classList.add("hidden");
     await refreshAllContextAndWidgets();
-    showToast(`✅ 已儲存設定：${payload.county}${payload.town} (半徑 ${payload.radius}m)`);
+    showToast(`已更新地點設定：${payload.county}${payload.town} (半徑 ${payload.radius}m)`);
   });
 }
 
@@ -191,78 +236,72 @@ function initPluginModal() {
     const apiStatus = globalContext.systemStatus?.api_keys_configured || {};
     const netInfo = globalContext.systemStatus?.network || {};
     const lanUrlsHtml = (netInfo.lan_urls || []).length
-      ? netInfo.lan_urls.map((u) => `<code>${u}</code>`).join(" 、 ")
-      : `<code>${netInfo.bind_url || "http://0.0.0.0:8000"}</code>`;
+      ? netInfo.lan_urls
+          .map((u) => `<code class="px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800 text-xs">${u}</code>`)
+          .join(" ")
+      : `<code class="px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800 text-xs">${netInfo.bind_url || "http://0.0.0.0:8000"}</code>`;
 
     bodyEl.innerHTML = `
-      <div class="form-hint-box" style="margin-bottom: 16px;">
-        🌐 <strong>網路綁定狀態：</strong>Host 已綁定為 <code>${netInfo.host || "0.0.0.0"}:${netInfo.port || 8000}</code><br/>
-        📱 <strong>區網跨裝置連線網址（手機/平板同網路直接開啟）：</strong>${lanUrlsHtml}
-      </div>
-
-      <div style="margin-bottom: 18px;">
-        <h4 style="margin-bottom: 8px; font-size: 0.95rem;">🔑 外部 API 金鑰連線狀態 (.env)</h4>
-        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-          <div class="recipe-list-box">
-            <div style="font-size: 0.78rem; color: var(--text-muted);">CWA 氣象開放資料</div>
-            <strong style="font-size: 0.88rem; color: ${apiStatus.cwa ? "var(--success)" : "var(--primary)"};">
-              ${apiStatus.cwa ? "● Live API 已連線" : "● 擬真預報模型 (Fallback)"}
-            </strong>
-          </div>
-          <div class="recipe-list-box">
-            <div style="font-size: 0.78rem; color: var(--text-muted);">Google Maps Places</div>
-            <strong style="font-size: 0.88rem; color: ${apiStatus.google_maps ? "var(--success)" : "var(--primary)"};">
-              ${apiStatus.google_maps ? "● Live API 已連線" : "● 在地竹東精選庫 (Fallback)"}
-            </strong>
-          </div>
-          <div class="recipe-list-box">
-            <div style="font-size: 0.78rem; color: var(--text-muted);">LLM 食譜生成 API</div>
-            <strong style="font-size: 0.88rem; color: ${apiStatus.llm ? "var(--success)" : "var(--primary)"};">
-              ${apiStatus.llm ? "● Live LLM 已連線" : "● 25道家常食譜庫 (Fallback)"}
-            </strong>
-          </div>
+      <div class="rounded-xl border border-emerald-200/80 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 text-xs space-y-1.5">
+        <div class="flex items-center gap-2 font-semibold text-emerald-900 dark:text-emerald-300">
+          <i data-lucide="wifi" class="w-4 h-4"></i>
+          <span>區網跨裝置連線資訊</span>
         </div>
+        <div class="text-zinc-600 dark:text-zinc-400">Host 綁定：<code class="px-1.5 py-0.5 rounded bg-white/80 dark:bg-zinc-900">${netInfo.host || "0.0.0.0"}:${netInfo.port || 8000}</code></div>
+        <div class="text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5 flex-wrap">手機 / 平板連線：${lanUrlsHtml}</div>
       </div>
 
-      <h4 style="margin-bottom: 8px; font-size: 0.95rem;">📦 已啟用的核心 Widget 模組 (${activeWidgets.length})</h4>
-      <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px;">
-        ${activeWidgets
-          .map(
-            (w) => `
-          <div class="place-card" style="padding: 12px 14px;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <div>
-                <strong>${w.name}</strong> <code style="font-size: 0.76rem; color: var(--primary);">[${w.id}]</code>
-                <div style="font-size: 0.8rem; color: var(--text-secondary);">${w.description || ""}</div>
-              </div>
-              <span class="badge badge-success">運作中 • 插槽 ${w.slotSelector}</span>
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 mb-2.5">外部 API 狀態 (.env)</h4>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3.5 bg-zinc-50/70 dark:bg-zinc-950/50">
+            <div class="text-xs text-zinc-500">CWA 氣象資料</div>
+            <div class="mt-1 text-xs font-semibold flex items-center gap-1.5 ${apiStatus.cwa ? "text-emerald-600 dark:text-emerald-400" : "text-sky-600 dark:text-sky-400"}">
+              <span class="w-2 h-2 rounded-full ${apiStatus.cwa ? "bg-emerald-500" : "bg-sky-500"}"></span>
+              ${apiStatus.cwa ? "Live API 已連線" : "在地模擬預報"}
             </div>
           </div>
-        `
-          )
-          .join("")}
+          <div class="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3.5 bg-zinc-50/70 dark:bg-zinc-950/50">
+            <div class="text-xs text-zinc-500">Google Maps Places</div>
+            <div class="mt-1 text-xs font-semibold flex items-center gap-1.5 ${apiStatus.google_maps ? "text-emerald-600 dark:text-emerald-400" : "text-sky-600 dark:text-sky-400"}">
+              <span class="w-2 h-2 rounded-full ${apiStatus.google_maps ? "bg-emerald-500" : "bg-sky-500"}"></span>
+              ${apiStatus.google_maps ? "Live API 已連線" : "精選在地餐廳庫"}
+            </div>
+          </div>
+          <div class="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3.5 bg-zinc-50/70 dark:bg-zinc-950/50">
+            <div class="text-xs text-zinc-500">LLM 食譜研發</div>
+            <div class="mt-1 text-xs font-semibold flex items-center gap-1.5 ${apiStatus.llm ? "text-emerald-600 dark:text-emerald-400" : "text-sky-600 dark:text-sky-400"}">
+              <span class="w-2 h-2 rounded-full ${apiStatus.llm ? "bg-emerald-500" : "bg-sky-500"}"></span>
+              ${apiStatus.llm ? "Live LLM 已連線" : "智慧食譜引擎"}
+            </div>
+          </div>
+        </div>
       </div>
 
-      <h4 style="margin-bottom: 8px; font-size: 0.95rem;">🚀 預留未來擴充模組插槽 (#widget-slot-extensions)</h4>
-      <p style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 10px;">
-        系統已設計前後端雙向插件註冊器（<code>backend/core/module_registry.py</code> 與 <code>frontend/js/core/widgetRegistry.js</code>）。未來新增生活模組僅需註冊即可掛載：
-      </p>
-      <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-        <div class="recipe-list-box">
-          <strong>🚄 高鐵時刻表模組</strong>
-          <p style="font-size: 0.76rem; color: var(--text-muted); margin-top: 4px;">新竹站 ⇄ 台北/左營即時班次查詢卡片</p>
-        </div>
-        <div class="recipe-list-box">
-          <strong>🛒 食材採買清單模組</strong>
-          <p style="font-size: 0.76rem; color: var(--text-muted); margin-top: 4px;">自煮食譜一鍵匯入超市採買勾選清單</p>
-        </div>
-        <div class="recipe-list-box">
-          <strong>✅ 每日待辦清單模組</strong>
-          <p style="font-size: 0.76rem; color: var(--text-muted); margin-top: 4px;">個人日常任務與提醒事項管理卡片</p>
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 mb-2.5">已載入核心模組 (${activeWidgets.length})</h4>
+        <div class="space-y-2">
+          ${activeWidgets
+            .map(
+              (w) => `
+            <div class="rounded-xl border border-zinc-200 dark:border-zinc-800 px-4 py-3 flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <strong class="text-sm font-semibold">${w.name}</strong>
+                  <code class="text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">${w.id}</code>
+                </div>
+                <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">${w.description || ""}</p>
+              </div>
+              <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">運作中</span>
+            </div>
+          `
+            )
+            .join("")}
         </div>
       </div>
     `;
     modal.classList.remove("hidden");
+    refreshIcons();
   });
 
   closeBtn.addEventListener("click", () => modal.classList.add("hidden"));
@@ -271,12 +310,26 @@ function initPluginModal() {
   });
 }
 
+function initGlobalKeyboardShortcuts() {
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      ["recipe-modal", "settings-modal", "plugin-modal"].forEach((id) => {
+        document.getElementById(id)?.classList.add("hidden");
+      });
+    }
+  });
+}
+
 async function bootstrap() {
   startLiveClock();
+  initViewNavigation();
+  initThemeToggle();
+  initGlobalKeyboardShortcuts();
   await fetchInitialContext();
   await widgetRegistry.mountAll(globalContext);
   initSettingsModal();
   initPluginModal();
+  refreshIcons();
 }
 
 document.addEventListener("DOMContentLoaded", bootstrap);

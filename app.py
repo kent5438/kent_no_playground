@@ -8,6 +8,8 @@ import mimetypes
 import os
 import sys
 import urllib.parse
+import urllib.request
+import urllib.error
 from datetime import datetime
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
@@ -141,6 +143,40 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(res)
             return
 
+        # 7. 模組 5：今日買菜行情與比價（農業部 API CORS 備援轉發代理）
+        if path == "/api/modules/market/moa-proxy":
+            allowed_keys = ("Start_time", "End_time", "MarketName", "Page")
+            forward_params = {}
+            for key in allowed_keys:
+                vals = query.get(key)
+                if vals and vals[0].strip():
+                    forward_params[key] = vals[0].strip()
+            if "MarketName" not in forward_params:
+                self._send_json({"ok": False, "error": "MarketName is required"}, status=400)
+                return
+
+            target_url = (
+                "https://data.moa.gov.tw/api/v1/AgriProductsTransType/?"
+                + urllib.parse.urlencode(forward_params)
+            )
+            req = urllib.request.Request(
+                target_url,
+                headers={
+                    "Accept": "application/json",
+                    "User-Agent": "DailyLifeDashboard/1.0",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    raw_bytes = resp.read()
+                    parsed_payload = json.loads(raw_bytes.decode("utf-8"))
+                    self._send_json(parsed_payload)
+            except urllib.error.HTTPError as exc:
+                self._send_json({"ok": False, "error": f"MOA HTTP {exc.code}"}, status=502)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"MOA proxy error: {exc}"}, status=502)
+            return
+
         # 靜態前端檔案服務
         self._serve_static(path)
 
@@ -222,6 +258,46 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "batch": res["batch"], "data": data})
             return
 
+        # 模組 3：個人手邊食材庫（新增 / 勾選 / 全選 / 刪除 / 清空）
+        if path == "/api/modules/recipes/ingredients/add":
+            res = recipes_module.add_user_ingredients(
+                raw_input=body.get("ingredients") or body.get("name", ""),
+                category=body.get("category"),
+            )
+            if not res.get("ok"):
+                self._send_json(res, status=400)
+                return
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": True, "added": res["added"], "data": data})
+            return
+
+        if path == "/api/modules/recipes/ingredients/toggle":
+            ing_id = int(body.get("id", 0))
+            res = recipes_module.toggle_user_ingredient(ing_id)
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": res.get("ok", False), "result": res, "data": data})
+            return
+
+        if path == "/api/modules/recipes/ingredients/select-all":
+            selected = bool(body.get("selected", True))
+            res = recipes_module.select_all_user_ingredients(selected=selected)
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": True, "result": res, "data": data})
+            return
+
+        if path == "/api/modules/recipes/ingredients/delete":
+            ing_id = int(body.get("id", 0))
+            res = recipes_module.delete_user_ingredient(ing_id)
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": res.get("ok", False), "result": res, "data": data})
+            return
+
+        if path == "/api/modules/recipes/ingredients/clear":
+            res = recipes_module.clear_user_ingredients()
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": True, "result": res, "data": data})
+            return
+
         # 模組 3：刪除單筆「輸入食材產出食譜」歷史批次
         if path == "/api/modules/recipes/custom/delete":
             batch_id = int(body.get("batch_id", 0))
@@ -230,7 +306,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": res.get("ok", False), "result": res, "data": data})
             return
 
-        # 模組 4：新增採買品項
+        # 模組 4：新增採買品項（採買地點不預設為全聯，支援 Google Maps 連結/地址）
         if path == "/api/modules/shopping/items":
             name = (body.get("name") or "").strip()
             if not name:
@@ -240,7 +316,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 name=name,
                 quantity_note=body.get("quantity_note", ""),
                 category=body.get("category"),
-                location=body.get("location", "全聯"),
+                location=body.get("location", ""),
+                google_maps_url=body.get("google_maps_url", ""),
                 urgency=body.get("urgency", "normal"),
                 source_recipe=body.get("source_recipe", ""),
             )
@@ -248,7 +325,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "added": added, "data": data})
             return
 
-        # 模組 4：更新待買品項（修改分類、地點、急迫性、名稱或備註）
+        # 模組 4：更新待買品項（修改分類、地點、Google Maps 連結、急迫性、名稱或備註）
         if path == "/api/modules/shopping/items/update":
             item_id = int(body.get("id", 0))
             res = shopping_module.update_item(item_id, body)
@@ -273,14 +350,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": res.get("ok", False), "data": data})
             return
 
-        # 模組 4：從自煮食譜一鍵匯入食材
+        # 模組 4：從自煮食譜一鍵匯入食材（不預設為全聯）
         if path == "/api/modules/shopping/import-recipe":
             res = shopping_module.import_from_recipe(
                 recipe_title=body.get("recipe_title", ""),
                 ingredients=body.get("ingredients", []),
                 include_seasonings=bool(body.get("include_seasonings", False)),
                 seasonings=body.get("seasonings", []),
-                location=body.get("location", "全聯"),
+                location=body.get("location", ""),
+                google_maps_url=body.get("google_maps_url", ""),
                 urgency=body.get("urgency", "urgent"),
             )
             data = shopping_module.get_dashboard_data(history_query=body.get("history_query", ""))
@@ -313,7 +391,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": res.get("ok", False), "data": data})
             return
 
-        # 模組 4：管理常用地點清單（新增 / 釘選切換 / 刪除記憶地點）
+        # 模組 4：管理常用地點清單（新增 / 更新 Google Maps / 釘選切換 / 刪除記憶地點）
         if path == "/api/modules/shopping/locations":
             action = body.get("action", "add")
             loc_name = (body.get("name") or "").strip()
@@ -323,8 +401,14 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     loc_name,
                     is_pinned=True,
                     custom_url=(body.get("search_url_template") or "").strip(),
+                    google_maps_url=(body.get("google_maps_url") or "").strip(),
                 )
                 res["ok"] = True
+            elif action == "update_maps" and loc_name:
+                res = shopping_module.update_location_maps(
+                    loc_name,
+                    google_maps_url=(body.get("google_maps_url") or "").strip(),
+                )
             elif action == "delete" and loc_name:
                 res = shopping_module.delete_location(loc_name)
             elif action == "toggle_pin" and loc_name:

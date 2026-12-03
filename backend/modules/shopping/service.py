@@ -185,19 +185,35 @@ ONLINE_PLATFORM_RULES: List[Dict[str, Any]] = [
     },
 ]
 
-# 預設常用採買地點清單
+# 預設常用採買地點快選清單（僅供選用快選，表單絕不預先填入「全聯」）
 DEFAULT_LOCATIONS: List[Dict[str, Any]] = [
-    {"name": "全聯", "is_online": 0, "search_url_template": "", "is_pinned": 1, "usage_count": 8},
-    {"name": "好市多", "is_online": 0, "search_url_template": "", "is_pinned": 1, "usage_count": 6},
-    {"name": "momo購物網", "is_online": 1, "search_url_template": "https://www.momoshop.com.tw/search/searchShop.jsp?keyword={q}", "is_pinned": 1, "usage_count": 6},
-    {"name": "蝦皮購物", "is_online": 1, "search_url_template": "https://shopee.tw/search?keyword={q}", "is_pinned": 1, "usage_count": 5},
-    {"name": "宜得利", "is_online": 0, "search_url_template": "", "is_pinned": 1, "usage_count": 4},
-    {"name": "五金行", "is_online": 0, "search_url_template": "", "is_pinned": 1, "usage_count": 3},
-    {"name": "竹東傳統市場", "is_online": 0, "search_url_template": "", "is_pinned": 1, "usage_count": 4},
-    {"name": "屈臣氏 / 康是美", "is_online": 0, "search_url_template": "", "is_pinned": 1, "usage_count": 3},
-    {"name": "PChome 24h", "is_online": 1, "search_url_template": "https://24h.pchome.com.tw/search/?q={q}", "is_pinned": 1, "usage_count": 2},
-    {"name": "家樂福", "is_online": 0, "search_url_template": "", "is_pinned": 1, "usage_count": 2},
+    {"name": "好市多", "is_online": 0, "search_url_template": "", "google_maps_url": "", "is_pinned": 1, "usage_count": 6},
+    {"name": "傳統市場", "is_online": 0, "search_url_template": "", "google_maps_url": "", "is_pinned": 1, "usage_count": 5},
+    {"name": "家樂福", "is_online": 0, "search_url_template": "", "google_maps_url": "", "is_pinned": 1, "usage_count": 5},
+    {"name": "momo購物網", "is_online": 1, "search_url_template": "https://www.momoshop.com.tw/search/searchShop.jsp?keyword={q}", "google_maps_url": "", "is_pinned": 1, "usage_count": 6},
+    {"name": "蝦皮購物", "is_online": 1, "search_url_template": "https://shopee.tw/search?keyword={q}", "google_maps_url": "", "is_pinned": 1, "usage_count": 5},
+    {"name": "宜得利", "is_online": 0, "search_url_template": "", "google_maps_url": "", "is_pinned": 1, "usage_count": 4},
+    {"name": "屈臣氏 / 康是美", "is_online": 0, "search_url_template": "", "google_maps_url": "", "is_pinned": 1, "usage_count": 3},
+    {"name": "五金行", "is_online": 0, "search_url_template": "", "google_maps_url": "", "is_pinned": 1, "usage_count": 3},
+    {"name": "PChome 24h", "is_online": 1, "search_url_template": "https://24h.pchome.com.tw/search/?q={q}", "google_maps_url": "", "is_pinned": 1, "usage_count": 2},
 ]
+
+
+def resolve_google_maps_url(raw_input: str) -> str:
+    """
+    將使用者填入的 Google Maps 連結、短網址或地址/地標名稱，轉為可直接開啟的 Google Maps URL。
+    - 支援 https://maps.app.goo.gl/...、https://www.google.com/maps/...、https://goo.gl/maps/...
+    - 若輸入純地址或店名（如：好市多新竹店），自動組裝為 Google Maps 搜尋導航連結
+    """
+    text = (raw_input or "").strip()
+    if not text:
+        return ""
+    lower = text.lower()
+    if lower.startswith("http://") or lower.startswith("https://"):
+        return text
+    if any(lower.startswith(prefix) for prefix in ("maps.google.", "www.google.com/maps", "google.com/maps", "maps.app.goo.gl", "goo.gl/maps")):
+        return f"https://{text}"
+    return f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(text)}"
 
 
 def clean_search_keyword(raw_name: str) -> str:
@@ -272,13 +288,14 @@ class ShoppingModule(BaseModule):
                     conn.execute(
                         """
                         INSERT OR IGNORE INTO shopping_locations
-                        (name, is_online, search_url_template, is_pinned, usage_count, last_used_at)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        (name, is_online, search_url_template, google_maps_url, is_pinned, usage_count, last_used_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             loc["name"],
                             loc["is_online"],
                             loc["search_url_template"],
+                            loc.get("google_maps_url", ""),
                             loc["is_pinned"],
                             loc["usage_count"],
                             now_iso,
@@ -294,7 +311,8 @@ class ShoppingModule(BaseModule):
                         "quantity_note": "220 克（晚餐自煮食材）",
                         "category": "🥬 生鮮食材",
                         "auto_categorized": 1,
-                        "location": "全聯",
+                        "location": "傳統市場",
+                        "google_maps_url": "https://www.google.com/maps/search/?api=1&query=%E7%AB%B9%E6%9D%B1%E5%82%B3%E7%B5%B1%E5%B8%82%E5%A0%B4",
                         "urgency": "urgent",
                         "urgency_rank": 3,
                         "source_recipe": "蔥爆嫩煎松阪豬",
@@ -304,7 +322,8 @@ class ShoppingModule(BaseModule):
                         "quantity_note": "青蔥 1 把、蒜頭 1 袋",
                         "category": "🥬 生鮮食材",
                         "auto_categorized": 1,
-                        "location": "全聯",
+                        "location": "傳統市場",
+                        "google_maps_url": "https://www.google.com/maps/search/?api=1&query=%E7%AB%B9%E6%9D%B1%E5%82%B3%E7%B5%B1%E5%B8%82%E5%A0%B4",
                         "urgency": "urgent",
                         "urgency_rank": 3,
                         "source_recipe": "蔥爆嫩煎松阪豬",
@@ -315,6 +334,7 @@ class ShoppingModule(BaseModule):
                         "category": "🧻 日用清潔",
                         "auto_categorized": 1,
                         "location": "好市多",
+                        "google_maps_url": "https://www.google.com/maps/search/?api=1&query=%E5%A5%BD%E5%B8%82%E5%A4%9A+%E6%96%B0%E7%AB%B9%E5%BA%97",
                         "urgency": "urgent",
                         "urgency_rank": 3,
                         "source_recipe": "",
@@ -325,6 +345,7 @@ class ShoppingModule(BaseModule):
                         "category": "🔌 3C家電",
                         "auto_categorized": 1,
                         "location": "蝦皮購物",
+                        "google_maps_url": "",
                         "urgency": "normal",
                         "urgency_rank": 2,
                         "source_recipe": "",
@@ -335,6 +356,7 @@ class ShoppingModule(BaseModule):
                         "category": "🔌 3C家電",
                         "auto_categorized": 1,
                         "location": "momo購物網",
+                        "google_maps_url": "",
                         "urgency": "normal",
                         "urgency_rank": 2,
                         "source_recipe": "",
@@ -345,6 +367,7 @@ class ShoppingModule(BaseModule):
                         "category": "🏠 居家百貨",
                         "auto_categorized": 1,
                         "location": "宜得利",
+                        "google_maps_url": "",
                         "urgency": "low",
                         "urgency_rank": 1,
                         "source_recipe": "",
@@ -355,6 +378,7 @@ class ShoppingModule(BaseModule):
                         "category": "🍿 零食飲料",
                         "auto_categorized": 1,
                         "location": "好市多",
+                        "google_maps_url": "",
                         "urgency": "low",
                         "urgency_rank": 1,
                         "source_recipe": "",
@@ -364,8 +388,8 @@ class ShoppingModule(BaseModule):
                     conn.execute(
                         """
                         INSERT INTO shopping_items
-                        (name, quantity_note, category, auto_categorized, location, urgency, urgency_rank, source_recipe, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (name, quantity_note, category, auto_categorized, location, google_maps_url, urgency, urgency_rank, source_recipe, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             it["name"],
@@ -373,6 +397,7 @@ class ShoppingModule(BaseModule):
                             it["category"],
                             it["auto_categorized"],
                             it["location"],
+                            it["google_maps_url"],
                             it["urgency"],
                             it["urgency_rank"],
                             it["source_recipe"],
@@ -386,7 +411,8 @@ class ShoppingModule(BaseModule):
                         "name": "牧場鮮奶 1858ml",
                         "quantity_note": "1 瓶",
                         "category": "🥬 生鮮食材",
-                        "location": "全聯",
+                        "location": "家樂福",
+                        "google_maps_url": "",
                         "urgency": "urgent",
                         "price": 179.0,
                         "purchased_date": today_str,
@@ -397,6 +423,7 @@ class ShoppingModule(BaseModule):
                         "quantity_note": "60 粒裝",
                         "category": "💊 藥妝保健",
                         "location": "momo購物網",
+                        "google_maps_url": "",
                         "urgency": "normal",
                         "price": 580.0,
                         "purchased_date": today_str,
@@ -406,7 +433,8 @@ class ShoppingModule(BaseModule):
                         "name": "濃縮抗菌洗衣精補充包",
                         "quantity_note": "1600g x 2 包",
                         "category": "🧻 日用清潔",
-                        "location": "全聯",
+                        "location": "好市多",
+                        "google_maps_url": "",
                         "urgency": "normal",
                         "price": 218.0,
                         "purchased_date": today_str,
@@ -417,14 +445,15 @@ class ShoppingModule(BaseModule):
                     conn.execute(
                         """
                         INSERT INTO shopping_history
-                        (name, quantity_note, category, location, urgency, price, purchased_date, purchased_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (name, quantity_note, category, location, google_maps_url, urgency, price, purchased_date, purchased_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             h["name"],
                             h["quantity_note"],
                             h["category"],
                             h["location"],
+                            h["google_maps_url"],
                             h["urgency"],
                             h["price"],
                             h["purchased_date"],
@@ -491,17 +520,26 @@ class ShoppingModule(BaseModule):
             pass
         return None
 
-    def remember_location(self, location_name: str, is_pinned: Optional[bool] = None, custom_url: str = "") -> Dict[str, Any]:
-        """自動記憶使用者輸入過的採買地點，並判斷是否為網購平台。"""
-        loc = (location_name or "全聯").strip() or "全聯"
+    def remember_location(
+        self,
+        location_name: str,
+        is_pinned: Optional[bool] = None,
+        custom_url: str = "",
+        google_maps_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """自動記憶使用者輸入過的採買地點（不預設為全聯），並支援記憶 Google Maps 連結與網購平台。"""
+        loc = (location_name or "").strip()
+        if not loc:
+            return {"name": "", "is_online": False, "search_url_template": "", "google_maps_url": ""}
         now_iso = datetime.now().isoformat()
         platforms = detect_online_platforms(loc, custom_url)
         is_online = 1 if platforms else 0
         url_template = platforms[0]["url_template"] if platforms else custom_url
+        maps_clean = (google_maps_url or "").strip() if google_maps_url is not None else None
 
         with get_db() as conn:
             existing = conn.execute(
-                "SELECT name, is_online, search_url_template, is_pinned, usage_count FROM shopping_locations WHERE name = ?",
+                "SELECT name, is_online, search_url_template, google_maps_url, is_pinned, usage_count FROM shopping_locations WHERE name = ?",
                 (loc,),
             ).fetchone()
             if existing:
@@ -509,32 +547,51 @@ class ShoppingModule(BaseModule):
                 pinned_val = (1 if is_pinned else 0) if is_pinned is not None else existing["is_pinned"]
                 tpl_val = custom_url or existing["search_url_template"] or url_template
                 online_val = 1 if (is_online or tpl_val) else existing["is_online"]
+                final_maps = maps_clean if (maps_clean is not None and maps_clean != "") else (existing["google_maps_url"] or "")
                 conn.execute(
                     """
                     UPDATE shopping_locations
-                    SET usage_count = ?, is_pinned = ?, is_online = ?, search_url_template = ?, last_used_at = ?
+                    SET usage_count = ?, is_pinned = ?, is_online = ?, search_url_template = ?, google_maps_url = ?, last_used_at = ?
                     WHERE name = ?
                     """,
-                    (new_count, pinned_val, online_val, tpl_val, now_iso, loc),
+                    (new_count, pinned_val, online_val, tpl_val, final_maps, now_iso, loc),
                 )
             else:
                 pinned_val = 1 if is_pinned is None or is_pinned else 0
+                final_maps = maps_clean or ""
                 conn.execute(
                     """
                     INSERT INTO shopping_locations
-                    (name, is_online, search_url_template, is_pinned, usage_count, last_used_at)
-                    VALUES (?, ?, ?, ?, 1, ?)
+                    (name, is_online, search_url_template, google_maps_url, is_pinned, usage_count, last_used_at)
+                    VALUES (?, ?, ?, ?, ?, 1, ?)
                     """,
-                    (loc, is_online, url_template, pinned_val, now_iso),
+                    (loc, is_online, url_template, final_maps, pinned_val, now_iso),
                 )
-        return {"name": loc, "is_online": bool(is_online), "search_url_template": url_template}
+        return {
+            "name": loc,
+            "is_online": bool(is_online),
+            "search_url_template": url_template,
+            "google_maps_url": final_maps,
+        }
+
+    def update_location_maps(self, location_name: str, google_maps_url: str = "") -> Dict[str, Any]:
+        loc = (location_name or "").strip()
+        if not loc:
+            return {"ok": False, "error": "地點名稱不可為空"}
+        maps_clean = (google_maps_url or "").strip()
+        with get_db() as conn:
+            updated = conn.execute(
+                "UPDATE shopping_locations SET google_maps_url = ? WHERE name = ?",
+                (maps_clean, loc),
+            ).rowcount
+        return {"ok": updated > 0, "name": loc, "google_maps_url": maps_clean}
 
     def get_locations(self) -> List[Dict[str, Any]]:
         self._ensure_seed_data()
         with get_db() as conn:
             rows = conn.execute(
                 """
-                SELECT name, is_online, search_url_template, is_pinned, usage_count, last_used_at
+                SELECT name, is_online, search_url_template, google_maps_url, is_pinned, usage_count, last_used_at
                 FROM shopping_locations
                 ORDER BY is_pinned DESC, usage_count DESC, last_used_at DESC
                 """
@@ -542,10 +599,13 @@ class ShoppingModule(BaseModule):
         result = []
         for r in rows:
             platforms = detect_online_platforms(r["name"], r["search_url_template"])
+            raw_maps = (r["google_maps_url"] or "").strip()
             result.append({
                 "name": r["name"],
                 "is_online": bool(r["is_online"] or platforms),
                 "search_url_template": r["search_url_template"] or (platforms[0]["url_template"] if platforms else ""),
+                "google_maps_url": raw_maps,
+                "resolved_google_maps_url": resolve_google_maps_url(raw_maps),
                 "is_pinned": bool(r["is_pinned"]),
                 "usage_count": r["usage_count"],
                 "last_used_at": r["last_used_at"],
@@ -569,9 +629,16 @@ class ShoppingModule(BaseModule):
     def _enrich_item(self, row_dict: Dict[str, Any], loc_map: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
         urg_code = row_dict.get("urgency", "normal")
         urg_info = URGENCY_LEVELS.get(urg_code, URGENCY_LEVELS["normal"])
-        loc_name = row_dict.get("location", "全聯") or "全聯"
-        custom_tpl = loc_map.get(loc_name, {}).get("search_url_template", "")
-        search_links = build_online_search_links(row_dict["name"], loc_name, custom_tpl)
+        loc_name = (row_dict.get("location") or "").strip()
+        loc_meta = loc_map.get(loc_name, {}) if loc_name else {}
+        custom_tpl = loc_meta.get("search_url_template", "")
+        search_links = build_online_search_links(row_dict["name"], loc_name, custom_tpl) if loc_name else []
+
+        item_maps_raw = (row_dict.get("google_maps_url") or "").strip()
+        loc_maps_raw = (loc_meta.get("google_maps_url") or "").strip()
+        effective_maps_raw = item_maps_raw or loc_maps_raw
+        resolved_maps = resolve_google_maps_url(effective_maps_raw)
+
         return {
             "id": row_dict["id"],
             "name": row_dict["name"],
@@ -579,6 +646,10 @@ class ShoppingModule(BaseModule):
             "category": row_dict["category"],
             "auto_categorized": bool(row_dict.get("auto_categorized", 1)),
             "location": loc_name,
+            "location_display": loc_name or "未指定地點",
+            "google_maps_url": item_maps_raw,
+            "effective_google_maps_input": effective_maps_raw,
+            "resolved_google_maps_url": resolved_maps,
             "is_online_location": len(search_links) > 0,
             "online_search_links": search_links,
             "urgency": urg_info["code"],
@@ -599,7 +670,7 @@ class ShoppingModule(BaseModule):
             # 預設依急迫性高低排序 (urgency_rank DESC, id DESC)
             item_rows = conn.execute(
                 """
-                SELECT id, name, quantity_note, category, auto_categorized, location,
+                SELECT id, name, quantity_note, category, auto_categorized, location, google_maps_url,
                        urgency, urgency_rank, source_recipe, created_at, updated_at
                 FROM shopping_items
                 ORDER BY urgency_rank DESC, id DESC
@@ -611,7 +682,7 @@ class ShoppingModule(BaseModule):
                 like_pat = f"%{q_clean}%"
                 hist_rows = conn.execute(
                     """
-                    SELECT id, name, quantity_note, category, location, urgency, price, purchased_date, purchased_at
+                    SELECT id, name, quantity_note, category, location, google_maps_url, urgency, price, purchased_date, purchased_at
                     FROM shopping_history
                     WHERE name LIKE ? OR category LIKE ? OR location LIKE ? OR quantity_note LIKE ?
                     ORDER BY id DESC
@@ -622,7 +693,7 @@ class ShoppingModule(BaseModule):
             else:
                 hist_rows = conn.execute(
                     """
-                    SELECT id, name, quantity_note, category, location, urgency, price, purchased_date, purchased_at
+                    SELECT id, name, quantity_note, category, location, google_maps_url, urgency, price, purchased_date, purchased_at
                     FROM shopping_history
                     ORDER BY id DESC
                     LIMIT 100
@@ -635,19 +706,24 @@ class ShoppingModule(BaseModule):
 
         items = [self._enrich_item(dict(r), loc_map) for r in item_rows]
 
-        # 建立「依購買地點分組檢視」結構（方便到達特定賣場時集中查看該店待買清單）
+        # 建立「依購買地點分組檢視」結構（未填寫地點歸類於「未指定地點」）
         location_groups_dict: Dict[str, List[Dict[str, Any]]] = {}
         for it in items:
-            loc_key = it["location"]
+            loc_key = it["location"] or "未指定地點"
             location_groups_dict.setdefault(loc_key, []).append(it)
 
         grouped_by_location = []
         for loc_name, group_items in location_groups_dict.items():
             urgent_cnt = sum(1 for x in group_items if x["urgency"] == "urgent")
             is_online = any(x["is_online_location"] for x in group_items)
+            loc_maps_raw = loc_map.get(loc_name, {}).get("google_maps_url", "")
+            first_item_maps = next((x["resolved_google_maps_url"] for x in group_items if x["resolved_google_maps_url"]), "")
+            group_maps_url = resolve_google_maps_url(loc_maps_raw) or first_item_maps
             grouped_by_location.append({
                 "location": loc_name,
                 "is_online": is_online,
+                "google_maps_url": loc_maps_raw,
+                "resolved_google_maps_url": group_maps_url,
                 "total_count": len(group_items),
                 "urgent_count": urgent_cnt,
                 "items": group_items,  # 內部同樣維持急迫性高低排序
@@ -658,15 +734,20 @@ class ShoppingModule(BaseModule):
         history_list = []
         for hr in hist_rows:
             hd = dict(hr)
-            loc_name = hd.get("location", "全聯") or "全聯"
-            custom_tpl = loc_map.get(loc_name, {}).get("search_url_template", "")
+            loc_name = (hd.get("location") or "").strip()
+            loc_meta = loc_map.get(loc_name, {}) if loc_name else {}
+            custom_tpl = loc_meta.get("search_url_template", "")
+            raw_maps = (hd.get("google_maps_url") or "").strip() or (loc_meta.get("google_maps_url") or "").strip()
             history_list.append({
                 "id": hd["id"],
                 "name": hd["name"],
                 "quantity_note": hd.get("quantity_note", ""),
                 "category": hd["category"],
                 "location": loc_name,
-                "online_search_links": build_online_search_links(hd["name"], loc_name, custom_tpl),
+                "location_display": loc_name or "未指定地點",
+                "google_maps_url": (hd.get("google_maps_url") or "").strip(),
+                "resolved_google_maps_url": resolve_google_maps_url(raw_maps),
+                "online_search_links": build_online_search_links(hd["name"], loc_name, custom_tpl) if loc_name else [],
                 "urgency": hd.get("urgency", "normal"),
                 "price": hd["price"],
                 "purchased_date": hd["purchased_date"],
@@ -697,7 +778,8 @@ class ShoppingModule(BaseModule):
         name: str,
         quantity_note: str = "",
         category: Optional[str] = None,
-        location: str = "全聯",
+        location: str = "",
+        google_maps_url: str = "",
         urgency: str = "normal",
         source_recipe: str = "",
     ) -> Dict[str, Any]:
@@ -714,8 +796,11 @@ class ShoppingModule(BaseModule):
             final_cat = category if category in SHOPPING_CATEGORIES else self.classify_category(clean_name)["category"]
             auto_flag = 0
 
-        clean_loc = (location or "全聯").strip() or "全聯"
-        self.remember_location(clean_loc)
+        # 採買地點不得預設為全聯：若使用者未填則保留空字串
+        clean_loc = (location or "").strip()
+        clean_maps = (google_maps_url or "").strip()
+        if clean_loc:
+            self.remember_location(clean_loc, google_maps_url=clean_maps if clean_maps else None)
 
         urg_info = URGENCY_LEVELS.get(urgency, URGENCY_LEVELS["normal"])
         now_iso = datetime.now().isoformat()
@@ -724,8 +809,8 @@ class ShoppingModule(BaseModule):
             cur = conn.execute(
                 """
                 INSERT INTO shopping_items
-                (name, quantity_note, category, auto_categorized, location, urgency, urgency_rank, source_recipe, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (name, quantity_note, category, auto_categorized, location, google_maps_url, urgency, urgency_rank, source_recipe, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clean_name,
@@ -733,6 +818,7 @@ class ShoppingModule(BaseModule):
                     final_cat,
                     auto_flag,
                     clean_loc,
+                    clean_maps,
                     urg_info["code"],
                     urg_info["rank"],
                     (source_recipe or "").strip(),
@@ -742,7 +828,13 @@ class ShoppingModule(BaseModule):
             )
             new_id = cur.lastrowid
 
-        return {"added_id": new_id, "category": final_cat, "auto_categorized": bool(auto_flag)}
+        return {
+            "added_id": new_id,
+            "category": final_cat,
+            "auto_categorized": bool(auto_flag),
+            "location": clean_loc,
+            "google_maps_url": clean_maps,
+        }
 
     def update_item(self, item_id: int, updates: Dict[str, Any]) -> Dict[str, Any]:
         now_iso = datetime.now().isoformat()
@@ -765,9 +857,14 @@ class ShoppingModule(BaseModule):
                 else:
                     auto_categorized = 0
 
-            location = (updates.get("location") if "location" in updates else existing["location"]).strip() or "全聯"
-            if "location" in updates:
-                self.remember_location(location)
+            # 允許清空或更新地點，絕不強制預設回全聯
+            location = (updates.get("location") if "location" in updates else existing["location"] or "").strip()
+            google_maps_url = (
+                updates.get("google_maps_url") if "google_maps_url" in updates else (existing["google_maps_url"] or "")
+            ).strip()
+
+            if ("location" in updates or "google_maps_url" in updates) and location:
+                self.remember_location(location, google_maps_url=google_maps_url if google_maps_url else None)
 
             urgency = updates.get("urgency") if "urgency" in updates else existing["urgency"]
             urg_info = URGENCY_LEVELS.get(urgency, URGENCY_LEVELS["normal"])
@@ -776,7 +873,7 @@ class ShoppingModule(BaseModule):
                 """
                 UPDATE shopping_items
                 SET name = ?, quantity_note = ?, category = ?, auto_categorized = ?,
-                    location = ?, urgency = ?, urgency_rank = ?, updated_at = ?
+                    location = ?, google_maps_url = ?, urgency = ?, urgency_rank = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -785,6 +882,7 @@ class ShoppingModule(BaseModule):
                     category,
                     auto_categorized,
                     location,
+                    google_maps_url,
                     urg_info["code"],
                     urg_info["rank"],
                     now_iso,
@@ -801,7 +899,7 @@ class ShoppingModule(BaseModule):
     def complete_item(self, item_id: int, price: Optional[float] = None) -> Dict[str, Any]:
         """
         勾選「已購買」：從待買清單移除，並自動轉存至「採買歷史紀錄」
-        （記錄購買日期、品項、分類、購買地點，並可選填購入金額）。
+        （記錄購買日期、品項、分類、購買地點、Google Maps 連結，並可選填購入金額）。
         """
         now = datetime.now()
         today_str = now.strftime("%Y-%m-%d")
@@ -822,14 +920,15 @@ class ShoppingModule(BaseModule):
             cur = conn.execute(
                 """
                 INSERT INTO shopping_history
-                (name, quantity_note, category, location, urgency, price, purchased_date, purchased_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (name, quantity_note, category, location, google_maps_url, urgency, price, purchased_date, purchased_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     row["name"],
                     row["quantity_note"],
                     row["category"],
                     row["location"],
+                    row["google_maps_url"] or "",
                     row["urgency"],
                     parsed_price,
                     today_str,
@@ -853,12 +952,15 @@ class ShoppingModule(BaseModule):
         ingredients: List[Dict[str, str]],
         include_seasonings: bool = False,
         seasonings: Optional[List[Dict[str, str]]] = None,
-        location: str = "全聯",
+        location: str = "",
+        google_maps_url: str = "",
         urgency: str = "urgent",
     ) -> Dict[str, Any]:
-        """從自煮食譜一鍵匯入食材（與選配調味料）至待買清單，並自動分類。"""
-        clean_loc = (location or "全聯").strip() or "全聯"
-        self.remember_location(clean_loc)
+        """從自煮食譜一鍵匯入食材（與選配調味料）至待買清單，並自動分類（不預設為全聯）。"""
+        clean_loc = (location or "").strip()
+        clean_maps = (google_maps_url or "").strip()
+        if clean_loc:
+            self.remember_location(clean_loc, google_maps_url=clean_maps if clean_maps else None)
         urg_info = URGENCY_LEVELS.get(urgency, URGENCY_LEVELS["urgent"])
         now_iso = datetime.now().isoformat()
 
@@ -895,14 +997,15 @@ class ShoppingModule(BaseModule):
                 conn.execute(
                     """
                     INSERT INTO shopping_items
-                    (name, quantity_note, category, auto_categorized, location, urgency, urgency_rank, source_recipe, created_at, updated_at)
-                    VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                    (name, quantity_note, category, auto_categorized, location, google_maps_url, urgency, urgency_rank, source_recipe, created_at, updated_at)
+                    VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         display_name,
                         quantity_note,
                         category,
                         clean_loc,
+                        clean_maps,
                         urg_info["code"],
                         urg_info["rank"],
                         recipe_title,
@@ -921,7 +1024,7 @@ class ShoppingModule(BaseModule):
         }
 
     def repurchase_from_history(self, history_id: int, urgency: Optional[str] = None) -> Dict[str, Any]:
-        """歷史紀錄『🔄 再次購買』：一鍵將常買消耗品重新加入待買清單。"""
+        """歷史紀錄『再次購買』：一鍵將常買消耗品重新加入待買清單（保留原地點與 Google Maps）。"""
         now_iso = datetime.now().isoformat()
         with get_db() as conn:
             h_row = conn.execute("SELECT * FROM shopping_history WHERE id = ?", (history_id,)).fetchone()
@@ -930,19 +1033,21 @@ class ShoppingModule(BaseModule):
 
             urg_code = urgency or h_row["urgency"] or "normal"
             urg_info = URGENCY_LEVELS.get(urg_code, URGENCY_LEVELS["normal"])
-            loc = h_row["location"] or "全聯"
+            loc = (h_row["location"] or "").strip()
+            maps_url = (h_row["google_maps_url"] or "").strip()
 
             cur = conn.execute(
                 """
                 INSERT INTO shopping_items
-                (name, quantity_note, category, auto_categorized, location, urgency, urgency_rank, source_recipe, created_at, updated_at)
-                VALUES (?, ?, ?, 0, ?, ?, ?, '', ?, ?)
+                (name, quantity_note, category, auto_categorized, location, google_maps_url, urgency, urgency_rank, source_recipe, created_at, updated_at)
+                VALUES (?, ?, ?, 0, ?, ?, ?, ?, '', ?, ?)
                 """,
                 (
                     h_row["name"],
                     h_row["quantity_note"],
                     h_row["category"],
                     loc,
+                    maps_url,
                     urg_info["code"],
                     urg_info["rank"],
                     now_iso,
@@ -951,7 +1056,8 @@ class ShoppingModule(BaseModule):
             )
             new_item_id = cur.lastrowid
 
-        self.remember_location(loc)
+        if loc:
+            self.remember_location(loc, google_maps_url=maps_url if maps_url else None)
         return {
             "ok": True,
             "new_item_id": new_item_id,

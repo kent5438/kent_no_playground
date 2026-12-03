@@ -743,6 +743,7 @@ class RecipesModule(BaseModule):
         favorites = self.list_favorites()
         favorite_keys = [f["recipe_key"] for f in favorites]
         custom_batches = self.list_custom_batches(limit=8)
+        user_ingredients = self.list_user_ingredients()
         latest_batch = batches[0] if batches else None
 
         return {
@@ -755,10 +756,112 @@ class RecipesModule(BaseModule):
             "favorites": favorites,
             "favorite_keys": favorite_keys,
             "total_favorites": len(favorites),
+            "user_ingredients": user_ingredients,
             "custom_batches": custom_batches,
             "latest_custom": custom_batches[0] if custom_batches else None,
             "llm_enabled": Config.has_valid_key(Config.LLM_API_KEY),
         }
+
+    # ==========================================================
+    # 功能 2A：個人手邊食材庫（新增 / 勾選 / 移除食材，永久保存）
+    # ==========================================================
+    @classmethod
+    def _ingredient_display_category(cls, name: str) -> str:
+        cat = cls._classify_ingredient(name)
+        mapping = {
+            "protein": "肉類蛋豆",
+            "vegetable": "蔬菜鮮菇",
+            "staple": "主食澱粉",
+            "aromatic": "辛香料",
+        }
+        return mapping.get(cat, "其他食材")
+
+    def list_user_ingredients(self) -> List[Dict[str, Any]]:
+        with get_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, category, selected, created_at
+                FROM user_ingredients
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "category": r["category"],
+                "selected": bool(r["selected"]),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def add_user_ingredients(self, raw_input: Any, category: Optional[str] = None) -> Dict[str, Any]:
+        items = self._parse_ingredients_input(raw_input)
+        if not items:
+            return {"ok": False, "error": "請輸入至少一項食材名稱"}
+
+        now_iso = datetime.now().isoformat()
+        added = []
+        with get_db() as conn:
+            for item in items:
+                cat = (category or "").strip() or self._ingredient_display_category(item)
+                existing = conn.execute(
+                    "SELECT id FROM user_ingredients WHERE name = ?",
+                    (item,),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE user_ingredients SET selected = 1 WHERE id = ?",
+                        (existing["id"],),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO user_ingredients (name, category, selected, created_at)
+                        VALUES (?, ?, 1, ?)
+                        """,
+                        (item, cat, now_iso),
+                    )
+                added.append(item)
+
+        return {"ok": True, "added": added, "ingredients": self.list_user_ingredients()}
+
+    def toggle_user_ingredient(self, ing_id: int) -> Dict[str, Any]:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT id, selected FROM user_ingredients WHERE id = ?",
+                (int(ing_id),),
+            ).fetchone()
+            if not row:
+                return {"ok": False, "error": "找不到該食材"}
+            new_sel = 0 if row["selected"] else 1
+            conn.execute(
+                "UPDATE user_ingredients SET selected = ? WHERE id = ?",
+                (new_sel, int(ing_id)),
+            )
+        return {"ok": True, "id": int(ing_id), "selected": bool(new_sel)}
+
+    def select_all_user_ingredients(self, selected: bool = True) -> Dict[str, Any]:
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE user_ingredients SET selected = ?",
+                (1 if selected else 0,),
+            )
+        return {"ok": True, "selected": bool(selected)}
+
+    def delete_user_ingredient(self, ing_id: int) -> Dict[str, Any]:
+        with get_db() as conn:
+            deleted = conn.execute(
+                "DELETE FROM user_ingredients WHERE id = ?",
+                (int(ing_id),),
+            ).rowcount
+        return {"ok": deleted > 0, "deleted": deleted}
+
+    def clear_user_ingredients(self) -> Dict[str, Any]:
+        with get_db() as conn:
+            deleted = conn.execute("DELETE FROM user_ingredients").rowcount
+        return {"ok": True, "deleted": deleted}
 
     # ==========================================================
     # 功能 1：食譜我的最愛（永久保留，不受隔日歷史清理影響）

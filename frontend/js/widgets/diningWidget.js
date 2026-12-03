@@ -1,10 +1,7 @@
 /**
- * 模組 2：住家周邊外食三選一（Google Maps 串接）UI 卡片元件
- * - 排程觸發時間：06:00 早餐、10:00 午餐、16:00 晚餐
- * - 篩選住家周邊營業中、評價 4.0★ 以上餐廳，隨機推薦不重複 3 間
- * - 顯示店名、評分、距離、營業狀態與一鍵開啟 Google Maps 導航連結
+ * 模組 2：住家周邊外食三選一（Google Maps 串接）UI 元件（Tailwind CSS + Lucide Icons）
  */
-import { showToast } from "../core/widgetRegistry.js";
+import { showToast, refreshIcons } from "../core/widgetRegistry.js";
 
 let currentContainer = null;
 let diningData = null;
@@ -13,7 +10,7 @@ let selectedPeriod = null; // 'breakfast' | 'lunch' | 'dinner'
 export const DiningWidget = {
   id: "dining",
   name: "住家周邊外食三選一",
-  description: "每日 06:00 / 10:00 / 16:00 自動搜尋住家周邊 4.0★ 以上營業中餐廳並隨機推薦 3 間",
+  description: "每日 06:00 / 10:00 / 16:00 自動挑選住家周邊 4.0★ 以上營業中餐廳 3 間",
   slotSelector: "#widget-slot-left",
 
   async mount(container) {
@@ -44,7 +41,7 @@ export const DiningWidget = {
     diningData = await res.json();
     this.render();
     const periodObj = diningData.periods[period];
-    showToast(`🎲 已為「${periodObj.label}」重新隨機挑選 3 間 4.0★+ 不重複餐廳！`);
+    showToast(`已為「${periodObj.label}」重新挑選 3 間周邊餐廳`);
   },
 
   render() {
@@ -53,120 +50,135 @@ export const DiningWidget = {
     const periodObj = diningData.periods[selectedPeriod] || diningData.periods.lunch;
     const places = periodObj.places || [];
     const updatedStr = periodObj.updated_at
-      ? new Date(periodObj.updated_at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" })
+      ? new Date(periodObj.updated_at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })
       : "";
 
     currentContainer.innerHTML = `
-      <article class="widget-card">
-        <div class="widget-header">
-          <div class="widget-title-group">
-            <span class="widget-icon">🍽️</span>
-            <div>
-              <h2 class="widget-title">今日三餐外食三選一推薦</h2>
-              <p class="widget-subtitle">
-                中心點：${loc.county}${loc.town} (${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}) • 半徑 ${(loc.radius / 1000).toFixed(1)} km
-              </p>
+      <article class="ui-card">
+        <div class="ui-card-header">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200/70 dark:border-amber-900 flex items-center justify-center shrink-0">
+              <i data-lucide="utensils" class="w-4 h-4"></i>
+            </div>
+            <div class="min-w-0">
+              <h2 class="text-sm sm:text-base font-bold tracking-tight truncate">今日三餐外食三選一</h2>
+              <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate">${loc.county}${loc.town} • 半徑 ${(loc.radius / 1000).toFixed(1)} km 內</p>
             </div>
           </div>
 
-          <div class="widget-controls">
-            <button class="btn btn-outline btn-sm" id="btn-dining-reroll" title="重新隨機抽選本餐期 3 間不重複的 4.0★+ 店家">
-              🎲 換一組三選一
-            </button>
-          </div>
+          <button type="button" class="ui-btn-secondary !h-8 !px-3" id="btn-dining-reroll" title="重新抽選本餐期 3 間餐廳">
+            <i data-lucide="dices" class="w-3.5 h-3.5"></i>
+            <span>換一組</span>
+          </button>
         </div>
 
-        <div class="widget-body">
-          <!-- 三餐時段切換 Tabs -->
-          <div class="weather-tabs-header">
-            <div class="tab-group" style="width: 100%; display: grid; grid-template-columns: repeat(3, 1fr);">
-              <button class="tab-btn ${selectedPeriod === "breakfast" ? "active" : ""}" data-dining-period="breakfast">
-                🥐 早餐 (06:00)
-              </button>
-              <button class="tab-btn ${selectedPeriod === "lunch" ? "active" : ""}" data-dining-period="lunch">
-                🍱 午餐 (10:00)
-              </button>
-              <button class="tab-btn ${selectedPeriod === "dinner" ? "active" : ""}" data-dining-period="dinner">
-                🍲 晚餐 (16:00)
-              </button>
-            </div>
+        <div class="ui-card-body space-y-4">
+          <!-- 三餐時段切換 -->
+          <div class="seg-tabs !grid grid-cols-3 w-full">
+            <button type="button" class="seg-tab ${selectedPeriod === "breakfast" ? "active" : ""}" data-dining-period="breakfast">
+              <i data-lucide="sunrise" class="w-3.5 h-3.5"></i>
+              <span>早餐</span>
+            </button>
+            <button type="button" class="seg-tab ${selectedPeriod === "lunch" ? "active" : ""}" data-dining-period="lunch">
+              <i data-lucide="sun" class="w-3.5 h-3.5"></i>
+              <span>午餐</span>
+            </button>
+            <button type="button" class="seg-tab ${selectedPeriod === "dinner" ? "active" : ""}" data-dining-period="dinner">
+              <i data-lucide="moon" class="w-3.5 h-3.5"></i>
+              <span>晚餐</span>
+            </button>
           </div>
 
-          <div class="dining-schedule-bar">
-            <span>⏰ 排程更新時間：每日 <strong>${periodObj.scheduled_time}</strong> 自動觸發</span>
-            <span class="badge badge-success">📏 嚴格篩選：半徑 ${loc.radius} 公尺內</span>
+          <div class="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 px-1">
+            <span>排程每日 ${periodObj.scheduled_time} 更新</span>
+            <span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+              <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
+              半徑 ${loc.radius}m 內
+            </span>
           </div>
 
-          <div class="dining-cards-list">
+          <!-- 餐廳清單 -->
+          <div class="space-y-3">
             ${
               places.length === 0
                 ? `
-              <div class="shopping-empty-state">
-                <div style="font-size: 1.8rem; margin-bottom: 6px;">📍</div>
-                <strong>目前設定半徑 ${loc.radius} 公尺內找不到符合條件的餐廳</strong>
-                <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 4px;">
-                  請點擊右上角「⚙️ 地點與座標設定」調大外食搜尋半徑（例如 1000 ~ 2500 公尺），或直接前往 Google Maps 探索周邊。
-                </p>
-              </div>
-            `
+                <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-6 text-center space-y-1.5">
+                  <i data-lucide="map-pin-off" class="w-6 h-6 mx-auto text-zinc-400"></i>
+                  <div class="text-sm font-semibold">半徑 ${loc.radius}m 內找不到符合餐廳</div>
+                  <p class="text-xs text-zinc-500">請於右上角「地點設定」調大外食搜尋半徑。</p>
+                </div>
+              `
                 : places
                     .map(
                       (place, idx) => `
-              <div class="place-card">
-                <div class="place-card-top">
-                  <div>
-                    <div class="place-name">
-                      <span class="place-rank-num">${idx + 1}</span>${place.name}
+                  <div class="group rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/50 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-900 p-4 transition-all space-y-2.5">
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="flex items-start gap-2.5 min-w-0">
+                        <span class="w-6 h-6 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">${idx + 1}</span>
+                        <div class="min-w-0">
+                          <h3 class="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">${place.name}</h3>
+                          <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">${place.category || "在地餐廳"}</p>
+                        </div>
+                      </div>
+                      ${
+                        place.rating != null
+                          ? `<span class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100/90 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 text-xs font-bold tabular-nums">
+                              <i data-lucide="star" class="w-3 h-3 fill-current"></i>
+                              ${Number(place.rating).toFixed(1)}
+                            </span>`
+                          : `<span class="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded-lg bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">真實店家</span>`
+                      }
                     </div>
-                    <div class="place-category">${place.category || "在地人氣餐廳"}</div>
-                  </div>
-                  ${
-                    place.rating != null
-                      ? `<span class="place-rating-badge" title="評價 ${place.rating} 顆星 (${place.reviews || 0} 則評論)">
-                          ★ ${Number(place.rating).toFixed(1)} (${place.reviews || 0})
-                        </span>`
-                      : `<span class="badge badge-info">📍 真實地圖店家</span>`
-                  }
-                </div>
 
-                <div class="place-meta-row">
-                  <span class="place-status-open">● ${place.open_status_text || "營業中"}</span>
-                  <span>📏 距離約 <strong>${place.distance_text}</strong></span>
-                  <span>🕒 ${place.open_hours}</span>
-                  <span>💰 ${place.price_level || "平價"}</span>
-                </div>
+                    <div class="flex items-center flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+                      <span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                        ${place.open_status_text || "營業中"}
+                      </span>
+                      <span class="inline-flex items-center gap-1">
+                        <i data-lucide="navigation" class="w-3 h-3"></i>
+                        ${place.distance_text}
+                      </span>
+                      <span class="inline-flex items-center gap-1">
+                        <i data-lucide="clock" class="w-3 h-3"></i>
+                        ${place.open_hours}
+                      </span>
+                    </div>
 
-                <div class="place-card-actions">
-                  <span class="place-address">📍 ${place.address}</span>
-                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                    ${
-                      place.maps_search_url
-                        ? `<a href="${place.maps_search_url}" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm" title="在 Google Maps 查看此店家評價與實景">
-                            🔍 查看店家
-                          </a>`
-                        : ""
-                    }
-                    <a href="${place.maps_url}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" title="以精確座標開啟 Google Maps 導航">
-                      🗺️ 精準導航
-                    </a>
+                    <div class="pt-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80 flex items-center justify-between gap-2 flex-wrap">
+                      <span class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate max-w-[200px]" title="${place.address}">${place.address}</span>
+                      <div class="flex items-center gap-1.5">
+                        ${
+                          place.maps_search_url
+                            ? `<a href="${place.maps_search_url}" target="_blank" rel="noopener noreferrer" class="ui-btn-secondary !h-7 !px-2.5 !text-[11px]">
+                                <i data-lucide="search" class="w-3 h-3"></i>
+                                <span>評價</span>
+                              </a>`
+                            : ""
+                        }
+                        <a href="${place.maps_url}" target="_blank" rel="noopener noreferrer" class="ui-btn-primary !h-7 !px-2.5 !text-[11px]">
+                          <i data-lucide="map-pin" class="w-3 h-3"></i>
+                          <span>導航</span>
+                        </a>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
-            `
+                `
                     )
                     .join("")
             }
           </div>
         </div>
 
-        <div class="widget-footer">
-          <span>資料來源：${periodObj.source}</span>
-          <span>本輪生成時間：${updatedStr}</span>
+        <div class="ui-card-footer">
+          <span class="truncate max-w-[70%]">${periodObj.source}</span>
+          <span class="tabular-nums">生成於 ${updatedStr}</span>
         </div>
       </article>
     `;
 
     this.bindEvents();
+    refreshIcons();
   },
 
   bindEvents() {
@@ -181,7 +193,8 @@ export const DiningWidget = {
     if (rerollBtn) {
       rerollBtn.addEventListener("click", async () => {
         rerollBtn.disabled = true;
-        rerollBtn.textContent = "⏳ 挑選中...";
+        rerollBtn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>挑選中</span>`;
+        refreshIcons();
         await this.rerollCurrentPeriod();
       });
     }
