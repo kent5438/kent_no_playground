@@ -11,9 +11,11 @@ import { DiningWidget } from "./widgets/diningWidget.js";
 import { RecipesWidget } from "./widgets/recipesWidget.js";
 import { ShoppingWidget } from "./widgets/shoppingWidget.js";
 import { MarketPriceWidget } from "./widgets/marketPriceWidget.js";
+import { StocksWidget } from "./widgets/stocksWidget.js";
 
-// 註冊五大核心模組
+// 註冊六大核心模組
 widgetRegistry.register(WeatherWidget);
+widgetRegistry.register(StocksWidget);
 widgetRegistry.register(DiningWidget);
 widgetRegistry.register(RecipesWidget);
 widgetRegistry.register(ShoppingWidget);
@@ -231,10 +233,19 @@ function initPluginModal() {
   const closeBtn = document.getElementById("btn-close-plugin-modal");
   const bodyEl = document.getElementById("plugin-modal-body");
 
-  openBtn.addEventListener("click", () => {
+  openBtn.addEventListener("click", async () => {
+    try {
+      const freshStatus = await fetch("/api/system/status").then((r) => r.json());
+      globalContext.systemStatus = freshStatus;
+    } catch {
+      // fallback to initial status
+    }
     const activeWidgets = widgetRegistry.listWidgets();
     const apiStatus = globalContext.systemStatus?.api_keys_configured || {};
     const netInfo = globalContext.systemStatus?.network || {};
+    const perfInfo = globalContext.systemStatus?.performance || {};
+    const cacheInfo = perfInfo.cache || {};
+    const sseInfo = perfInfo.sse || {};
     const lanUrlsHtml = (netInfo.lan_urls || []).length
       ? netInfo.lan_urls
           .map((u) => `<code class="px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800 text-xs">${u}</code>`)
@@ -242,6 +253,27 @@ function initPluginModal() {
       : `<code class="px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800 text-xs">${netInfo.bind_url || "http://0.0.0.0:8000"}</code>`;
 
     bodyEl.innerHTML = `
+      <div class="rounded-xl border border-sky-200/80 dark:border-sky-900 bg-sky-50/70 dark:bg-sky-950/30 p-4 text-xs space-y-1.5">
+        <div class="flex items-center gap-2 font-semibold text-sky-900 dark:text-sky-300">
+          <i data-lucide="gauge" class="w-4 h-4"></i>
+          <span>效能與即時架構狀態（Gzip · RAM/磁碟快取 · 盤中 SSE）</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-zinc-700 dark:text-zinc-300">
+          <div class="rounded-lg bg-white/80 dark:bg-zinc-900 px-3 py-2">
+            <div class="text-[11px] text-zinc-500">HTTP 壓縮與並發</div>
+            <div class="font-bold mt-0.5">${perfInfo.server_mode || "ThreadingHTTPServer"} · Gzip ${perfInfo.gzip_enabled ? "ON" : "OFF"}</div>
+          </div>
+          <div class="rounded-lg bg-white/80 dark:bg-zinc-900 px-3 py-2">
+            <div class="text-[11px] text-zinc-500">RAM 記憶體快取</div>
+            <div class="font-bold mt-0.5 tabular-nums">命中 ${cacheInfo.ram_hits ?? 0} 次 · ${cacheInfo.ram_entries ?? 0} 項常駐</div>
+          </div>
+          <div class="rounded-lg bg-white/80 dark:bg-zinc-900 px-3 py-2">
+            <div class="text-[11px] text-zinc-500">SSE 報價串流</div>
+            <div class="font-bold mt-0.5 tabular-nums">連線中 ${sseInfo.active_sse_clients ?? 0} · ${sseInfo.market_open ? "開盤推播中" : "休市待命"}</div>
+          </div>
+        </div>
+      </div>
+
       <div class="rounded-xl border border-emerald-200/80 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 text-xs space-y-1.5">
         <div class="flex items-center gap-2 font-semibold text-emerald-900 dark:text-emerald-300">
           <i data-lucide="wifi" class="w-4 h-4"></i>

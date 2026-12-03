@@ -6,7 +6,9 @@ services:
     ports:
       - "8501:8000"
     volumes:
-      - ./backend/data:/app/backend/data
+      - ./app.py:/app/app.py
+      - ./backend:/app/backend
+      - ./frontend:/app/frontend
     environment:
       - PYTHONUNBUFFERED=1
 

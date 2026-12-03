@@ -14,6 +14,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 
+from backend.core.cache import memory_cache
 from backend.core.config import Config
 from backend.core.database import get_db, get_settings
 from backend.core.module_registry import BaseModule
@@ -149,6 +150,46 @@ def wmo_code_to_zh(code: Optional[int], is_night: bool = False) -> Tuple[str, st
     return ("多雲", "⛅")
 
 
+def aqi_level_info(aqi: int) -> Dict[str, str]:
+    """依台灣/美國 AQI 標準回傳空氣品質等級、色系與活動建議。"""
+    val = max(0, int(aqi))
+    if val <= 50:
+        return {
+            "level": "good",
+            "label": "良好",
+            "advice": "空氣品質清新，適合戶外活動與開窗通風",
+        }
+    if val <= 100:
+        return {
+            "level": "moderate",
+            "label": "普通",
+            "advice": "一般民眾可正常戶外活動，極敏感族群稍加留意",
+        }
+    if val <= 150:
+        return {
+            "level": "sensitive",
+            "label": "對敏感族群不健康",
+            "advice": "過敏、氣喘族群建議減少劇烈戶外活動並備妥口罩",
+        }
+    if val <= 200:
+        return {
+            "level": "unhealthy",
+            "label": "對所有族群不健康",
+            "advice": "外出建議配戴口罩，減少長時間戶外運動",
+        }
+    if val <= 300:
+        return {
+            "level": "very_unhealthy",
+            "label": "非常不健康",
+            "advice": "應避免戶外活動，室內建議開啟空氣清淨機",
+        }
+    return {
+        "level": "hazardous",
+        "label": "危害",
+        "advice": "空氣品質極差，請緊閉門窗並避免外出",
+    }
+
+
 def comfort_label(temp_c: float) -> str:
     if temp_c < 15:
         return "偏冷注意保暖"
@@ -180,28 +221,8 @@ class WeatherModule(BaseModule):
                 return float(t["lat"]), float(t["lng"])
         return Config.DEFAULT_LAT, Config.DEFAULT_LNG
 
-    def get_forecast(self, county: str = None, town: str = None, force_refresh: bool = False) -> Dict[str, Any]:
-        settings = get_settings()
-        county = county or settings["county"]
-        town = town or settings["town"]
-        lat, lng = self._resolve_coordinates(county, town, settings)
-        loc_key = f"{county}_{town}"
-
-        if not force_refresh:
-            with get_db() as conn:
-                row = conn.execute(
-                    "SELECT payload_json, source, updated_at FROM weather_cache WHERE location_key = ?",
-                    (loc_key,),
-                ).fetchone()
-                if row:
-                    updated_dt = datetime.fromisoformat(row["updated_at"])
-                    is_mock_cache = "模擬資料" in (row["source"] or "") or "離線" in (row["source"] or "")
-                    # 若快取為真實即時資料且在 20 分鐘內則直接回傳；若先前為模擬資料則嘗試重新抓取真實天氣
-                    if (not is_mock_cache) and (datetime.now() - updated_dt < timedelta(minutes=20)):
-                        data = json.loads(row["payload_json"])
-                        data["cached"] = True
-                        return data
-
+    def _refresh_weather_sync(self, county: str, town: str, lat: float, lng: float, loc_key: str) -> Dict[str, Any]:
+        """執行外部氣象 API 抓取並同步刷新 RAM 與 SQLite 磁碟快取。"""
         # 1. 先透過 Open-Meteo 即時氣象 API 抓取該地點精確座標的真實即時天氣、36 小時逐時與 7 天預報
         live_data = self._fetch_from_open_meteo(county, town, lat, lng)
         source = "Open-Meteo 即時氣象 API (真實觀測與預報)" if live_data else ""
@@ -219,6 +240,13 @@ class WeatherModule(BaseModule):
             payload = self._generate_realistic_forecast(county, town)
             source = "離線氣象備援模型 (目前無法連線至外部氣象 API)"
 
+        # 3. 同步取得該鄉鎮精確座標之即時空氣品質（AQI / PM2.5 / PM10 / O3）
+        live_aqi = self._fetch_air_quality_open_meteo(lat, lng)
+        if live_aqi:
+            payload["air_quality"] = live_aqi
+        elif not payload.get("air_quality"):
+            payload["air_quality"] = self._generate_realistic_air_quality(county, town)
+
         now_iso = datetime.now().isoformat()
         payload["source"] = source
         payload["updated_at"] = now_iso
@@ -234,7 +262,154 @@ class WeatherModule(BaseModule):
                 (loc_key, county, town, json.dumps(payload, ensure_ascii=False), source, now_iso),
             )
 
+        memory_cache.set(f"weather_{loc_key}", payload, ttl_seconds=1200, persist_disk=False)
         return payload
+
+    def get_forecast(self, county: str = None, town: str = None, force_refresh: bool = False) -> Dict[str, Any]:
+        """
+        雙層快取讀取（RAM 優先 + SQLite 磁碟備援 + Stale-While-Revalidate）：
+        - 非強制更新時絕不阻塞外部網路，確保首頁載入 < 20ms。
+        """
+        settings = get_settings()
+        county = county or settings["county"]
+        town = town or settings["town"]
+        lat, lng = self._resolve_coordinates(county, town, settings)
+        loc_key = f"{county}_{town}"
+        ram_key = f"weather_{loc_key}"
+
+        if force_refresh:
+            return self._refresh_weather_sync(county, town, lat, lng, loc_key)
+
+        # 1. RAM 記憶體快取優先
+        ram_val, ram_fresh, _ = memory_cache.get(ram_key)
+        if ram_val is not None:
+            is_mock = "模擬資料" in (ram_val.get("source") or "") or "離線" in (ram_val.get("source") or "")
+            missing_aqi = not ram_val.get("air_quality")
+            if (not ram_fresh) or is_mock or missing_aqi:
+                memory_cache.trigger_background(
+                    f"weather_refresh_{loc_key}",
+                    lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key),
+                )
+            data = dict(ram_val)
+            if not data.get("air_quality"):
+                data["air_quality"] = self._generate_realistic_air_quality(county, town)
+            data["cached"] = True
+            data["cache_layer"] = "ram"
+            return data
+
+        # 2. 冷啟動磁碟備援（SQLite weather_cache）
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT payload_json, source, updated_at FROM weather_cache WHERE location_key = ?",
+                (loc_key,),
+            ).fetchone()
+            if row:
+                data = json.loads(row["payload_json"])
+                updated_dt = datetime.fromisoformat(row["updated_at"])
+                is_mock_cache = "模擬資料" in (row["source"] or "") or "離線" in (row["source"] or "")
+                missing_aqi = not data.get("air_quality")
+                if missing_aqi:
+                    data["air_quality"] = self._generate_realistic_air_quality(county, town)
+                is_stale = is_mock_cache or missing_aqi or (datetime.now() - updated_dt >= timedelta(minutes=20))
+                memory_cache.set(ram_key, data, ttl_seconds=1200, persist_disk=False)
+                if is_stale:
+                    memory_cache.trigger_background(
+                        f"weather_refresh_{loc_key}",
+                        lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key),
+                    )
+                data["cached"] = True
+                data["cache_layer"] = "disk_sqlite"
+                return data
+
+        # 3. 全新地點尚未有任何快取：立即回傳快速基準預報並於背景抓取即時氣象（不阻塞首頁）
+        bootstrap = self._generate_realistic_forecast(county, town)
+        bootstrap["source"] = "離線氣象備援模型（背景同步即時氣象中）"
+        bootstrap["updated_at"] = datetime.now().isoformat()
+        bootstrap["cached"] = False
+        bootstrap["cache_layer"] = "bootstrap"
+        memory_cache.set(ram_key, bootstrap, ttl_seconds=60, persist_disk=False)
+        memory_cache.trigger_background(
+            f"weather_refresh_{loc_key}",
+            lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key),
+        )
+        return bootstrap
+
+    def on_startup(self) -> None:
+        """啟動預熱：將預設地點快取載入 RAM，過期則於背景更新。"""
+        settings = get_settings()
+        county, town = settings["county"], settings["town"]
+        lat, lng = self._resolve_coordinates(county, town, settings)
+        loc_key = f"{county}_{town}"
+        self.get_forecast(county=county, town=town, force_refresh=False)
+        memory_cache.trigger_background(
+            f"weather_refresh_{loc_key}",
+            lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key),
+        )
+
+    def _fetch_air_quality_open_meteo(self, lat: float, lng: float) -> Optional[Dict[str, Any]]:
+        """串接 Open-Meteo Air Quality API 取得即時 AQI、PM2.5、PM10 與臭氧濃度（免 API Key）。"""
+        try:
+            params = urllib.parse.urlencode({
+                "latitude": f"{lat:.4f}",
+                "longitude": f"{lng:.4f}",
+                "current": "us_aqi,pm2_5,pm10,ozone",
+                "timezone": "Asia/Taipei",
+            })
+            url = f"https://air-quality-api.open-meteo.com/v1/air-quality?{params}"
+            req = urllib.request.Request(
+                url,
+                headers={"Accept": "application/json", "User-Agent": "PersonalLifeDashboard/2.1"},
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            cur = raw.get("current") or {}
+            if cur.get("us_aqi") is None:
+                return None
+            aqi_val = max(0, int(round(float(cur.get("us_aqi")))))
+            pm25 = round(float(cur.get("pm2_5") or 0.0), 1)
+            pm10 = round(float(cur.get("pm10") or 0.0), 1)
+            ozone = round(float(cur.get("ozone") or 0.0), 1)
+            meta = aqi_level_info(aqi_val)
+            return {
+                "aqi": aqi_val,
+                "pm2_5": pm25,
+                "pm10": pm10,
+                "ozone": ozone,
+                "level": meta["level"],
+                "label": meta["label"],
+                "advice": meta["advice"],
+                "source": "Open-Meteo 即時空氣品質監測",
+            }
+        except Exception:
+            return None
+
+    def _generate_realistic_air_quality(self, county: str, town: str) -> Dict[str, Any]:
+        """離線時依台灣地區常見範圍產生穩定備援空氣品質指標。"""
+        now = datetime.now()
+        seed_str = f"aqi-{county}-{town}-{now.strftime('%Y-%m-%d-%H')}"
+        seed_int = int(hashlib.md5(seed_str.encode("utf-8")).hexdigest()[:8], 16)
+        base_aqi = 36
+        if county in ("高雄市", "臺南市", "彰化縣", "雲林縣", "屏東縣"):
+            base_aqi = 58
+        elif county in ("臺中市", "苗栗縣"):
+            base_aqi = 48
+        elif county in ("花蓮縣", "臺東縣", "宜蘭縣"):
+            base_aqi = 24
+        aqi_val = max(15, min(140, base_aqi + (seed_int % 23) - 8))
+        pm25 = round(max(4.0, aqi_val * 0.28 + (seed_int % 5) * 0.4), 1)
+        pm10 = round(max(10.0, pm25 * 1.65), 1)
+        ozone = round(42.0 + (seed_int % 28), 1)
+        meta = aqi_level_info(aqi_val)
+        return {
+            "aqi": aqi_val,
+            "pm2_5": pm25,
+            "pm10": pm10,
+            "ozone": ozone,
+            "level": meta["level"],
+            "label": meta["label"],
+            "advice": meta["advice"],
+            "source": "空氣品質估算備援（連線後自動同步即時值）",
+        }
 
     def _fetch_from_open_meteo(self, county: str, town: str, lat: float, lng: float) -> Optional[Dict[str, Any]]:
         """
@@ -539,6 +714,7 @@ class WeatherModule(BaseModule):
             },
             "hourly": hourly_list,
             "weekly": weekly_list,
+            "air_quality": self._generate_realistic_air_quality(county, town),
         }
 
     def on_cron_tick(self, now_dt: datetime) -> None:

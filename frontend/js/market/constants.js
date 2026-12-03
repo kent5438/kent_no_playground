@@ -395,6 +395,36 @@ export const SEASONAL_CROPS_BY_MONTH = {
   ],
 };
 
+/**
+ * 台灣批發市場常見水果正式主作物名稱集合（用於確保 Top 5 推薦至少包含 1 組水果）
+ */
+export const FRUIT_OFFICIAL_NAMES = new Set([
+  "番石榴", "蓮霧", "鳳梨", "椪柑", "桶柑", "茂谷柑", "柳橙", "文旦柚",
+  "白柚", "葡萄柚", "檸檬", "金桔", "金柑", "草莓", "棗子", "印度棗",
+  "木瓜", "香蕉", "釋迦", "番荔枝", "蘋果", "梨", "芒果", "愛文",
+  "西瓜", "洋香瓜", "甜瓜", "哈密瓜", "火龍果", "紅龍果", "百香果",
+  "葡萄", "甜柿", "柿", "龍眼", "荔枝", "楊桃", "奇異果", "酪梨",
+  "桃", "李", "梅", "櫻桃", "枇杷", "桑椹", "紅棗", "甘蔗", "水蜜桃",
+  "藍莓", "黃金果", "人心果", "波羅蜜", "椰子", "百香果", "柑橘",
+]);
+
+/** 判斷某主作物是否為水果 */
+export function isFruitCrop(cropName = "") {
+  const normalized = String(cropName).trim();
+  if (!normalized) return false;
+  if (FRUIT_OFFICIAL_NAMES.has(normalized)) return true;
+  return (
+    normalized.includes("柑") ||
+    normalized.includes("柚") ||
+    normalized.includes("梨") ||
+    normalized.includes("桃") ||
+    normalized.includes("梅") ||
+    normalized.includes("柿") ||
+    normalized.includes("蕉") ||
+    normalized.includes("瓜") && (normalized.includes("西瓜") || normalized.includes("香瓜") || normalized.includes("甜瓜") || normalized.includes("木瓜"))
+  );
+}
+
 /** 判斷某主作物是否為辛香料（應從 Top 5 排除） */
 export function isSpiceCrop(cropName = "") {
   const normalized = String(cropName).trim();

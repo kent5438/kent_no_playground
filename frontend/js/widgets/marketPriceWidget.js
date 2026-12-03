@@ -1034,11 +1034,20 @@ export const MarketPriceWidget = {
         return `
           <div class="rounded-2xl p-4 flex flex-col justify-between gap-3 ${st.cardBorder} shadow-sm transition-transform">
             <div class="space-y-2.5">
-              <!-- 排名 + 燈號標籤 -->
+              <!-- 排名 + 種類 + 燈號標籤 -->
               <div class="flex items-center justify-between gap-2">
-                <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-extrabold tabular-nums">
-                  ${idx + 1}
-                </span>
+                <div class="flex items-center gap-1.5">
+                  <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-extrabold tabular-nums">
+                    ${idx + 1}
+                  </span>
+                  <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                    crop.isFruit
+                      ? "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
+                      : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                  }">
+                    ${crop.isFruit ? "🍎 水果" : "🥬 蔬菜"}
+                  </span>
+                </div>
                 <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${st.badgeClass}">
                   <i data-lucide="${st.icon}" class="w-3 h-3"></i>
                   <span>${escapeHtml(crop.badgeText)}</span>
@@ -1163,7 +1172,7 @@ export const MarketPriceWidget = {
                   今日最推薦入手蔬果
                 </h3>
                 <p class="text-xs text-zinc-500 dark:text-zinc-400">
-                  依當日交易量大＋較近 7 日均價跌幅排序，已自動合併同作物多品種並排除蔥薑蒜辣椒香菜
+                  依當日交易量大＋較近 7 日均價跌幅排序，必含至少 1 組當季水果，已自動合併多品種並排除辛香料
                 </p>
               </div>
               <div class="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">

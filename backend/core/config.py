@@ -88,6 +88,7 @@ class Config:
     LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip()
     LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
     LLM_MODEL = os.getenv("LLM_MODEL", "gemini-2.5-flash").strip()
+    FINMIND_TOKEN = os.getenv("FINMIND_TOKEN", "").strip()
 
     DEFAULT_COUNTY = os.getenv("DEFAULT_COUNTY", "新竹縣").strip()
     DEFAULT_TOWN = os.getenv("DEFAULT_TOWN", "竹東鎮").strip()

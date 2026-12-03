@@ -3,20 +3,24 @@
 個人每日生活與飲食儀表板 (Personal Daily Life & Meal Dashboard)
 主程式與 RESTful API / 靜態檔案伺服器 (Zero-Dependency Python 3 標準庫即可直接啟動)
 """
+import gzip
 import json
 import mimetypes
 import os
+import queue
 import sys
+import time
 import urllib.parse
 import urllib.request
 import urllib.error
 from datetime import datetime
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 
+from backend.core.cache import get_taipei_now, memory_cache
 from backend.core.config import Config, get_lan_ips
 from backend.core.database import init_db, get_settings, update_settings, cleanup_previous_days
 from backend.core.module_registry import registry
@@ -25,29 +29,71 @@ from backend.modules.weather.service import weather_module
 from backend.modules.dining.service import dining_module
 from backend.modules.recipes.service import recipes_module
 from backend.modules.shopping.service import shopping_module
+from backend.modules.stocks.service import stocks_module
 
-# 註冊四大核心與擴充生活模組
+# 註冊核心與擴充模組（含每日價值股息 Top 5）
 registry.register(weather_module)
 registry.register(dining_module)
 registry.register(recipes_module)
 registry.register(shopping_module)
+registry.register(stocks_module)
+
+GZIP_MIN_SIZE = 1000
+COMPRESSIBLE_MIME_PREFIXES = ("text/", "application/javascript", "application/json", "image/svg+xml")
+
+
+class DashboardHTTPServer(ThreadingHTTPServer):
+    """多執行緒 HTTP 伺服器（原生支援並發請求與盤中 SSE 長連線）。"""
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 class DashboardRequestHandler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        # 簡潔的伺服器日誌輸出
-        sys.stdout.write(f"[{datetime.now().strftime('%H:%M:%S')}] {args[0]}\n")
+    protocol_version = "HTTP/1.1"
 
-    def _send_json(self, data: dict, status: int = 200):
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    def log_message(self, format, *args):
+        # 簡潔的伺服器日誌輸出（台灣時間）
+        sys.stdout.write(f"[{get_taipei_now().strftime('%H:%M:%S')}] {args[0]}\n")
+
+    def _accepts_gzip(self) -> bool:
+        enc = self.headers.get("Accept-Encoding", "")
+        return "gzip" in enc.lower()
+
+    def _send_bytes(
+        self,
+        body: bytes,
+        content_type: str,
+        status: int = 200,
+        extra_headers: dict = None,
+        allow_gzip: bool = True,
+    ):
+        is_compressible = any(content_type.startswith(p) for p in COMPRESSIBLE_MIME_PREFIXES)
+        use_gzip = allow_gzip and is_compressible and len(body) >= GZIP_MIN_SIZE and self._accepts_gzip()
+        payload = gzip.compress(body, compresslevel=6) if use_gzip else body
+
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, str(v))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(payload)
+
+    def _send_json(self, data: dict, status: int = 200, extra_headers: dict = None):
+        body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Cache-Control": "no-cache",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        self._send_bytes(body, "application/json; charset=utf-8", status=status, extra_headers=headers)
 
     def _read_json_body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
@@ -73,8 +119,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             port = Config.PORT
             self._send_json({
                 "status": "ok",
-                "server_time": datetime.now().isoformat(),
+                "server_time": get_taipei_now().isoformat(),
                 "scheduler_last_tick": scheduler.last_tick,
+                "performance": {
+                    "server_mode": "ThreadingHTTPServer",
+                    "gzip_enabled": True,
+                    "gzip_min_size": GZIP_MIN_SIZE,
+                    "cache": memory_cache.stats(),
+                    "sse": stocks_module.quote_broker.status(),
+                },
                 "network": {
                     "host": Config.HOST,
                     "port": port,
@@ -90,6 +143,74 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "registered_modules": registry.list_metadata(),
                 "settings": get_settings(),
             })
+            return
+
+        # 1.5 每日價值股息 Top 5（RAM 快取極速回應，目標 < 20ms，不含大型歷史/重訊陣列）
+        if path == "/api/top5":
+            t0 = time.perf_counter()
+            data, cache_status = stocks_module.get_top5_summary()
+            elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+            self._send_json(
+                data,
+                extra_headers={
+                    "X-Cache": cache_status,
+                    "X-Response-Time-Ms": f"{elapsed_ms}",
+                },
+            )
+            return
+
+        # 1.6 單檔個股詳情懶載入（近 5 年歷史走勢、評分拆解與完整重大訊息）
+        if path.startswith("/api/stock/") and path.endswith("/details"):
+            code = path[len("/api/stock/"):-len("/details")].strip("/")
+            t0 = time.perf_counter()
+            details = stocks_module.get_stock_details(code)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+            if not details:
+                self._send_json({"ok": False, "error": f"Stock not found: {code}"}, status=404)
+                return
+            self._send_json(
+                details,
+                extra_headers={
+                    "X-Cache": str(details.get("cache_layer", "unknown")).upper(),
+                    "X-Response-Time-Ms": f"{elapsed_ms}",
+                },
+            )
+            return
+
+        # 1.7 盤中即時報價 SSE 推播端點（Server-Sent Events）
+        if path == "/api/quotes/stream":
+            self._serve_sse_quotes()
+            return
+
+        # 1.8 盤中即時報價 REST Proxy（15~30 秒記憶體快取，休市自動回傳最新收盤價）
+        if path == "/api/quotes":
+            raw_codes = query.get("codes", [""])[0]
+            codes = [c.strip() for c in raw_codes.split(",") if c.strip()] if raw_codes else None
+            data = stocks_module.quote_broker.get_quotes_proxy(codes=codes)
+            self._send_json(data)
+            return
+
+        # 1.9 股市自訂查詢（代碼或中文名稱搜尋）
+        if path == "/api/stocks/search":
+            q = query.get("q", [""])[0]
+            data = stocks_module.search_stocks(q, limit=12)
+            self._send_json(data)
+            return
+
+        # 1.10 任意單檔個股即時體檢（含 5 項硬性門檻、100 分模型與雙估值）
+        if path.startswith("/api/stock/") and path.endswith("/analyze"):
+            code = path[len("/api/stock/"):-len("/analyze")].strip("/")
+            analyzed = stocks_module.analyze_stock(code)
+            if not analyzed:
+                self._send_json({"ok": False, "error": f"查無上市股票：{code}"}, status=404)
+                return
+            self._send_json(analyzed)
+            return
+
+        # 1.11 股市我的最愛自選清單查詢
+        if path == "/api/stocks/favorites":
+            data = stocks_module.list_favorites()
+            self._send_json(data)
             return
 
         # 2. 使用者地點與座標偏好設定 API
@@ -116,11 +237,18 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(data)
             return
 
-        # 5. 模組 3：每兩小時自煮正餐推薦與歷史紀錄 API
+        # 5. 模組 3：每兩小時自煮正餐推薦與歷史紀錄 API（套用 RAM 快取加速首頁讀取）
         if path == "/api/modules/recipes":
             refresh = query.get("refresh", ["false"])[0].lower() == "true"
+            ram_key = f"recipes_dashboard_{get_taipei_now().strftime('%Y-%m-%d')}"
+            if not refresh:
+                cached, is_fresh, _ = memory_cache.get(ram_key)
+                if cached is not None and is_fresh:
+                    self._send_json(cached, extra_headers={"X-Cache": "HIT-RAM"})
+                    return
             data = recipes_module.get_dashboard_data(force_generate_new=refresh)
-            self._send_json(data)
+            memory_cache.set(ram_key, data, ttl_seconds=600, persist_disk=False)
+            self._send_json(data, extra_headers={"X-Cache": "MISS-SQLITE"})
             return
 
         # 模組 3：查詢永久保存的我的最愛食譜清單
@@ -130,11 +258,18 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "favorites": favorites, "total": len(favorites)})
             return
 
-        # 6. 模組 4：全方位智慧採買清單模組 API
+        # 6. 模組 4：全方位智慧採買清單模組 API（無搜尋詞時套用 RAM 快取）
         if path == "/api/modules/shopping":
             q = query.get("q", [""])[0]
+            if not q:
+                cached, is_fresh, _ = memory_cache.get("shopping_dashboard")
+                if cached is not None and is_fresh:
+                    self._send_json(cached, extra_headers={"X-Cache": "HIT-RAM"})
+                    return
             data = shopping_module.get_dashboard_data(history_query=q)
-            self._send_json(data)
+            if not q:
+                memory_cache.set("shopping_dashboard", data, ttl_seconds=600, persist_disk=False)
+            self._send_json(data, extra_headers={"X-Cache": "MISS-SQLITE"})
             return
 
         if path == "/api/modules/shopping/classify":
@@ -185,13 +320,60 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         body = self._read_json_body()
 
+        # 任何寫入請求主動清理對應模組 RAM 快取，維持資料即時一致
+        if path.startswith("/api/modules/recipes"):
+            memory_cache.delete_prefix("recipes_dashboard_")
+        elif path.startswith("/api/modules/shopping"):
+            memory_cache.delete("shopping_dashboard")
+        elif path == "/api/settings":
+            memory_cache.delete_prefix("weather_")
+            memory_cache.delete_prefix("dining_")
+
+        # 模組 6：每日價值股息 Top 5 非阻塞手動重算（立即回傳 202 Accepted）
+        if path == "/api/top5/recompute":
+            started = stocks_module.trigger_recompute_async(reason="manual_button")
+            self._send_json(
+                {
+                    "ok": True,
+                    "status": "updating",
+                    "already_running": not started,
+                    "message": "已在背景執行全市場初篩與評分，完成後將自動刷新" if started else "背景已有重算任務執行中，已忽略重複觸發",
+                },
+                status=202,
+            )
+            return
+
+        # 模組 6：切換股市「我的最愛」收藏（新增或取消）
+        if path == "/api/stocks/favorites/toggle":
+            code = (body.get("code") or "").strip()
+            note = (body.get("note") or "").strip()
+            res = stocks_module.toggle_favorite(code, note=note)
+            if not res.get("ok"):
+                self._send_json(res, status=400)
+                return
+            self._send_json(res)
+            return
+
+        # 模組 6：移除單筆股市「我的最愛」
+        if path == "/api/stocks/favorites/delete":
+            code = (body.get("code") or "").strip()
+            res = stocks_module.delete_favorite(code)
+            self._send_json(res)
+            return
+
         # 更新地點與半徑設定
         if path == "/api/settings":
             updated = update_settings(body)
-            # 若同時勾選重新整理氣象與外食推薦
+            # 若同時勾選重新整理氣象與外食推薦（改為背景非阻塞更新，加速設定儲存回應）
             if body.get("refresh_modules", True):
-                weather_module.get_forecast(county=updated["county"], town=updated["town"], force_refresh=True)
-                dining_module.get_today_recommendations(force_refresh_period="all")
+                memory_cache.trigger_background(
+                    "settings_refresh_weather",
+                    lambda: weather_module.get_forecast(county=updated["county"], town=updated["town"], force_refresh=True),
+                )
+                memory_cache.trigger_background(
+                    "settings_refresh_dining",
+                    lambda: dining_module.get_today_recommendations(force_refresh_period="all"),
+                )
             self._send_json({"ok": True, "settings": updated})
             return
 
@@ -419,6 +601,38 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json({"error": "Not found"}, status=404)
 
+    def _serve_sse_quotes(self):
+        """
+        盤中即時報價 Server-Sent Events 串流端點：
+        - 明確回傳防代理緩衝標頭（Cache-Control / Connection / X-Accel-Buffering）
+        - 訂閱單一共享抓價器，前端離線時自動清理連線資源
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
+        client_q = stocks_module.quote_broker.subscribe()
+        try:
+            while True:
+                try:
+                    event_name, payload = client_q.get(timeout=25.0)
+                    msg = f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                    self.wfile.write(msg.encode("utf-8"))
+                    self.wfile.flush()
+                except queue.Empty:
+                    # 維持 Cloudflare Tunnel / 反向代理連線存活並即時偵測斷線
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            stocks_module.quote_broker.unsubscribe(client_q)
+            self.close_connection = True
+
     def _serve_static(self, req_path: str):
         if req_path in ("/", ""):
             file_path = FRONTEND_DIR / "index.html"
@@ -439,12 +653,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             mime_type += "; charset=utf-8"
 
         content = file_path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", mime_type)
-        self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(content)
+        self._send_bytes(
+            content,
+            mime_type,
+            status=200,
+            extra_headers={"Cache-Control": "no-cache"},
+            allow_gzip=True,
+        )
 
 
 def run_server(port: int = None, host: str = None):
@@ -453,10 +668,11 @@ def run_server(port: int = None, host: str = None):
     host = host or Config.HOST  # 一律綁定為 0.0.0.0
     port = port or Config.PORT
     lan_ips = get_lan_ips()
-    server = HTTPServer((host, port), DashboardRequestHandler)
+    server = DashboardHTTPServer((host, port), DashboardRequestHandler)
     print("=" * 72)
     print(" 🌿 個人每日生活與飲食儀表板 (Personal Daily Life & Meal Dashboard)")
-    print(f" 🌐 網路綁定設定： Host 已綁定為 {host}:{port} (已開放區網跨裝置連線)")
+    print(f" 🚀 伺服器模式： ThreadingHTTPServer + Gzip (>= {GZIP_MIN_SIZE}B) + 雙層 RAM/磁碟快取 + 盤中 SSE")
+    print(f" 🌐 網路綁定設定： Host 已綁定為 {host}:{port} (相容 Docker Port 映射與 Tailscale / Cloudflare Tunnel)")
     print(f" 💻 本機瀏覽網址： http://0.0.0.0:{port}")
     if lan_ips:
         print(" 📱 區網連線提示（手機 / 平板 / 同網路下其他裝置請直接開啟以下網址）：")

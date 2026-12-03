@@ -11,6 +11,7 @@ import {
   RETAIL_MULTIPLIER_MIN,
   getCommonNameForOfficial,
   getSeasonalCropSet,
+  isFruitCrop,
   isSpiceCrop,
 } from "./constants.js";
 
@@ -301,6 +302,7 @@ export function buildAnalyzedCrops(aggregatedData, currentMonth = new Date().get
       shortTrendText: statusInfo.shortTrendText,
       // 分類旗標
       isSeasonal: seasonalSet.has(mainName),
+      isFruit: isFruitCrop(mainName),
       isSpice: isSpiceCrop(mainName),
       // 近期歷史走勢（供詳情參考）
       recentHistory: recent7.map((r) => ({
@@ -320,6 +322,7 @@ export function buildAnalyzedCrops(aggregatedData, currentMonth = new Date().get
  * 1. 過濾當前月份當季盛產蔬果
  * 2. 排除蔥、薑、蒜、辣椒、香菜等辛香料
  * 3. 依「當日交易量大」＋「相較 7 日均價跌幅較深（CP 值最高）」綜合排序取前 5 名
+ * 4. 強制保證 Top 5 至少包含 1 組水果（若前 5 名全為蔬菜，以 CP 值最高的當季水果替換第 5 名）
  */
 export function selectTopSeasonalPicks(analyzedCrops = [], limit = 5) {
   const nonSpice = analyzedCrops.filter((c) => !c.isSpice && c.totalVolume >= 100);
@@ -331,35 +334,48 @@ export function selectTopSeasonalPicks(analyzedCrops = [], limit = 5) {
 
   const maxLogVol = Math.max(
     1,
-    ...primaryPool.map((c) => Math.log10(Math.max(10, c.totalVolume)))
+    ...nonSpice.map((c) => Math.log10(Math.max(10, c.totalVolume)))
   );
 
-  const scored = primaryPool.map((crop) => {
-    // 交易量對數正規化 (0 ~ 100)
+  const scoreCrop = (crop) => {
     const volScore = (Math.log10(Math.max(10, crop.totalVolume)) / maxLogVol) * 100;
-    // 跌幅分數：跌幅越深越高分，上漲扣分（限制極端離群值避免小量亂跳）
     const clampedDiff = Math.max(-45, Math.min(45, crop.diffPercent));
     const discountScore = -clampedDiff;
-
     const statusBonus =
       crop.status === "cheap" ? 22 : crop.status === "expensive" ? -28 : 0;
     const seasonalBonus = crop.isSeasonal ? 15 : 0;
-
-    // 綜合 CP 值：跌幅權重高 + 交易量大代表盛產好買
     const cpScore = discountScore * 2.1 + volScore * 0.55 + statusBonus + seasonalBonus;
-
     return {
       ...crop,
       cpScore: Math.round(cpScore * 10) / 10,
     };
-  });
+  };
 
-  scored.sort((a, b) => {
+  const sortByCp = (a, b) => {
     if (b.cpScore !== a.cpScore) return b.cpScore - a.cpScore;
     return b.totalVolume - a.totalVolume;
-  });
+  };
 
-  return scored.slice(0, limit);
+  const scoredPrimary = primaryPool.map(scoreCrop).sort(sortByCp);
+  const topList = scoredPrimary.slice(0, limit);
+
+  // 確保至少包含 1 組水果
+  const hasFruit = topList.some((c) => c.isFruit);
+  if (!hasFruit && limit >= 1) {
+    // 優先從當季水果挑選 CP 值最高者，若當月市場無當季水果則從所有非辛香料水果挑選
+    const seasonalFruits = seasonalCandidates.filter((c) => c.isFruit).map(scoreCrop).sort(sortByCp);
+    const anyFruits = nonSpice.filter((c) => c.isFruit).map(scoreCrop).sort(sortByCp);
+    const bestFruit = seasonalFruits[0] || anyFruits[0] || null;
+    if (bestFruit) {
+      if (topList.length < limit) {
+        topList.push(bestFruit);
+      } else {
+        topList[topList.length - 1] = bestFruit;
+      }
+    }
+  }
+
+  return topList;
 }
 
 /**

@@ -353,14 +353,16 @@
 /* View Focus Layout Rules */
 #dashboard-main[data-active-view="weather"] #middle-grid,
 #dashboard-main[data-active-view="weather"] #widget-slot-extensions,
-#dashboard-main[data-active-view="weather"] #widget-slot-market {
+#dashboard-main[data-active-view="weather"] #widget-slot-market,
+#dashboard-main[data-active-view="weather"] #widget-slot-stocks {
   display: none;
 }
 
 #dashboard-main[data-active-view="dining"] #widget-slot-top,
 #dashboard-main[data-active-view="dining"] #widget-slot-right,
 #dashboard-main[data-active-view="dining"] #widget-slot-extensions,
-#dashboard-main[data-active-view="dining"] #widget-slot-market {
+#dashboard-main[data-active-view="dining"] #widget-slot-market,
+#dashboard-main[data-active-view="dining"] #widget-slot-stocks {
   display: none;
 }
 
@@ -371,7 +373,8 @@
 #dashboard-main[data-active-view="recipes"] #widget-slot-top,
 #dashboard-main[data-active-view="recipes"] #widget-slot-left,
 #dashboard-main[data-active-view="recipes"] #widget-slot-extensions,
-#dashboard-main[data-active-view="recipes"] #widget-slot-market {
+#dashboard-main[data-active-view="recipes"] #widget-slot-market,
+#dashboard-main[data-active-view="recipes"] #widget-slot-stocks {
   display: none;
 }
 
@@ -381,14 +384,40 @@
 
 #dashboard-main[data-active-view="shopping"] #widget-slot-top,
 #dashboard-main[data-active-view="shopping"] #middle-grid,
-#dashboard-main[data-active-view="shopping"] #widget-slot-market {
+#dashboard-main[data-active-view="shopping"] #widget-slot-market,
+#dashboard-main[data-active-view="shopping"] #widget-slot-stocks {
   display: none;
 }
 
 #dashboard-main[data-active-view="market"] #widget-slot-top,
 #dashboard-main[data-active-view="market"] #middle-grid,
-#dashboard-main[data-active-view="market"] #widget-slot-extensions {
+#dashboard-main[data-active-view="market"] #widget-slot-extensions,
+#dashboard-main[data-active-view="market"] #widget-slot-stocks {
   display: none;
+}
+
+#dashboard-main[data-active-view="stocks"] #widget-slot-top,
+#dashboard-main[data-active-view="stocks"] #middle-grid,
+#dashboard-main[data-active-view="stocks"] #widget-slot-extensions,
+#dashboard-main[data-active-view="stocks"] #widget-slot-market {
+  display: none;
+}
+
+/* SSE 即時報價跳動閃爍提示 */
+@keyframes quoteFlash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.2);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+  }
+}
+
+.stock-quote-flash {
+  animation: quoteFlash 0.9s ease-out;
 }
 
 /* Market Price Mobile Touch Polish (375px single-hand friendly) */

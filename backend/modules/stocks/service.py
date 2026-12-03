@@ -1,0 +1,1016 @@
+"""
+Module 6: 穩健價值股息每日精選（Daily Value & Dividend Top 5）服務層與盤中 SSE 報價推播
+整合：
+1. 三階段量化選股引擎（screener.py）：TWSE 6 支 OpenAPI + FinMind 近 5 年財報季快取 + 5 項硬性門檻 + 100 分 5 維度評分
+2. 雙層快取架構：RAM 記憶體優先（< 20ms） + SQLite stock_daily_top5 磁碟持久化備援（Stale-While-Revalidate）
+3. 非阻塞手動重算（POST /api/top5/recompute -> 202 Accepted）與背景任務去重
+4. 單一共享盤中報價器（StockQuoteBroker）：
+   - 同時支援 SSE (/api/quotes/stream) 與 REST Proxy (/api/quotes?codes=...)
+   - 15~30 秒記憶體快取防限流；僅於開盤時段（週一~五 09:00–13:35 Asia/Taipei）抓證交所 MIS，休市直接回傳最新收盤價
+5. 首頁瘦身懶載入：/api/top5 僅回傳卡片摘要；/api/stock/{code}/details 按需載入 5 維度細項、PE/DDM 雙估值、5 年走勢與風險標籤
+"""
+import json
+import queue
+import threading
+import time
+import urllib.parse
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from backend.core.cache import get_taipei_now, is_twse_market_open, memory_cache
+from backend.core.database import get_db
+from backend.core.module_registry import BaseModule
+from backend.modules.stocks.screener import (
+    MIN_OUTLOOK_SCORE_5,
+    analyze_single_stock,
+    http_get_json,
+    recompute_live_metrics_for_price,
+    run_daily_screening_pipeline,
+    safe_float,
+    search_market_directory,
+)
+
+TOP5_CACHE_KEY = "stocks_top5_summary_v3"
+FAVORITES_CACHE_KEY = "stocks_favorites_v1"
+DETAILS_CACHE_PREFIX = "stocks_detail_v2_"
+MIS_PROXY_CACHE_PREFIX = "stocks_mis_proxy_"
+RECOMPUTE_JOB_KEY = "stocks_top5_recompute_v2"
+TOP5_TTL_SECONDS = 6 * 3600
+DETAILS_TTL_SECONDS = 12 * 3600
+MIS_CACHE_TTL_SECONDS = 20  # 15~30 秒記憶體快取防止頻繁請求證交所 MIS 被擋
+SSE_POLL_INTERVAL_SECONDS = 16
+
+TWSE_MIS_API_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
+TWSE_MOPS_NEWS_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"
+
+
+class StockQuoteBroker:
+    """
+    單一共享盤中抓價器（Single Shared Poller for SSE & REST Proxy）
+    - 嚴格遵守：僅當 active_sse_clients > 0 且台灣股市開盤（週一～週五 09:00–13:35 Asia/Taipei）
+      才啟動背景迴圈每 16 秒向證交所 MIS API 抓取一次即時價格並廣播。
+    - 休市或無瀏覽器連線時絕不空轉背景迴圈；REST Proxy (/api/quotes) 亦共享 20 秒記憶體快取。
+    """
+
+    def __init__(self, get_top5_items_fn, on_quote_update_fn=None):
+        self._lock = threading.RLock()
+        self._subscribers: Set[queue.Queue] = set()
+        self._latest_quotes: Dict[str, Dict[str, Any]] = {}
+        self._poller_thread: Optional[threading.Thread] = None
+        self._poller_running = False
+        self._last_poll_at: Optional[str] = None
+        self._last_poll_source: str = "close_cache"
+        self._get_top5_items = get_top5_items_fn
+        self._on_quote_update = on_quote_update_fn
+
+    @property
+    def active_sse_clients(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+    def status(self) -> Dict[str, Any]:
+        now_tp = get_taipei_now()
+        with self._lock:
+            return {
+                "active_sse_clients": len(self._subscribers),
+                "market_open": is_twse_market_open(now_tp),
+                "poller_running": self._poller_running,
+                "poll_interval_seconds": SSE_POLL_INTERVAL_SECONDS,
+                "proxy_cache_ttl_seconds": MIS_CACHE_TTL_SECONDS,
+                "last_poll_at": self._last_poll_at,
+                "last_poll_source": self._last_poll_source,
+                "taipei_time": now_tp.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+
+    def sync_from_top5(self, items: List[Dict[str, Any]]) -> None:
+        with self._lock:
+            for item in items:
+                code = item["code"]
+                self._latest_quotes[code] = {
+                    "code": code,
+                    "name": item["name"],
+                    "price": item["price"],
+                    "prev_close": item["prev_close"],
+                    "change": item["change"],
+                    "change_pct": item["change_pct"],
+                    "est_dividend": item["est_dividend"],
+                    "live_yield_pct": item["live_yield_pct"],
+                    "fair_price_conservative": item["fair_price_conservative"],
+                    "margin_of_safety_pct": item["margin_of_safety_pct"],
+                    "signal": item["signal"],
+                    "rating_label": item["rating_label"],
+                    "quote_time": item.get("quote_time") or get_taipei_now().strftime("%H:%M:%S"),
+                }
+
+    def build_quotes_event_payload(self, source: str = "snapshot") -> Dict[str, Any]:
+        now_tp = get_taipei_now()
+        items = self._get_top5_items()
+        with self._lock:
+            if not self._latest_quotes and items:
+                self.sync_from_top5(items)
+            quotes = {}
+            for item in items:
+                code = item["code"]
+                quotes[code] = self._latest_quotes.get(code) or {
+                    "code": code,
+                    "name": item["name"],
+                    "price": item["price"],
+                    "prev_close": item["prev_close"],
+                    "change": item["change"],
+                    "change_pct": item["change_pct"],
+                    "est_dividend": item["est_dividend"],
+                    "live_yield_pct": item["live_yield_pct"],
+                    "fair_price_conservative": item["fair_price_conservative"],
+                    "margin_of_safety_pct": item["margin_of_safety_pct"],
+                    "signal": item["signal"],
+                    "rating_label": item["rating_label"],
+                    "quote_time": item.get("quote_time") or now_tp.strftime("%H:%M:%S"),
+                }
+            return {
+                "timestamp": now_tp.isoformat(),
+                "taipei_time": now_tp.strftime("%H:%M:%S"),
+                "market_open": is_twse_market_open(now_tp),
+                "active_clients": len(self._subscribers),
+                "source": source,
+                "quotes": quotes,
+            }
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=32)
+        with self._lock:
+            self._subscribers.add(q)
+            if len(self._subscribers) > 0 and is_twse_market_open() and not self._poller_running:
+                self._start_poller_locked()
+        self._enqueue_safe(q, ("quotes", self.build_quotes_event_payload(source="initial_snapshot")))
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            self._subscribers.discard(q)
+
+    def broadcast(self, event_name: str, payload: Dict[str, Any]) -> None:
+        with self._lock:
+            targets = list(self._subscribers)
+        for q in targets:
+            self._enqueue_safe(q, (event_name, payload))
+
+    @staticmethod
+    def _enqueue_safe(q: queue.Queue, item: Tuple[str, Dict[str, Any]]) -> None:
+        try:
+            q.put_nowait(item)
+        except queue.Full:
+            try:
+                q.get_nowait()
+                q.put_nowait(item)
+            except Exception:
+                pass
+
+    def _start_poller_locked(self) -> None:
+        self._poller_running = True
+        self._poller_thread = threading.Thread(
+            target=self._poll_loop,
+            name="twse-mis-sse-poller",
+            daemon=True,
+        )
+        self._poller_thread.start()
+
+    def ensure_poller_if_needed(self) -> None:
+        with self._lock:
+            if len(self._subscribers) > 0 and is_twse_market_open() and not self._poller_running:
+                self._start_poller_locked()
+
+    def _poll_loop(self) -> None:
+        try:
+            while True:
+                now_tp = get_taipei_now()
+                with self._lock:
+                    if len(self._subscribers) == 0 or not is_twse_market_open(now_tp):
+                        break
+
+                updated = self._fetch_twse_mis_for_top5()
+                if updated:
+                    payload = self.build_quotes_event_payload(source="twse_mis_live")
+                    self.broadcast("quotes", payload)
+
+                for _ in range(SSE_POLL_INTERVAL_SECONDS):
+                    time.sleep(1)
+                    with self._lock:
+                        if len(self._subscribers) == 0 or not is_twse_market_open():
+                            return
+        finally:
+            with self._lock:
+                self._poller_running = False
+
+    def _fetch_twse_mis_raw(self, codes: List[str]) -> Optional[Dict[str, Dict[str, Any]]]:
+        """受 20 秒記憶體快取保護的證交所 MIS 批次查詢（支援 SSE 與 REST Proxy 共用）。"""
+        clean_codes = sorted({str(c).strip() for c in codes if str(c).strip().isalnum()})
+        if not clean_codes:
+            return {}
+
+        cache_key = f"{MIS_PROXY_CACHE_PREFIX}{'_'.join(clean_codes)}"
+        cached, is_fresh, _ = memory_cache.get(cache_key)
+        if cached is not None and is_fresh:
+            return cached
+
+        ex_ch = "|".join(f"tse_{code}.tw" for code in clean_codes)
+        url = f"{TWSE_MIS_API_URL}?{urllib.parse.urlencode({'json': '1', 'delay': '0', 'ex_ch': ex_ch})}"
+        data = http_get_json(url, timeout=6.0)
+        if not data or not isinstance(data.get("msgArray"), list):
+            return None
+
+        now_time_str = get_taipei_now().strftime("%H:%M:%S")
+        parsed: Dict[str, Dict[str, Any]] = {}
+        for row in data["msgArray"]:
+            code = str(row.get("c") or "").strip()
+            if not code:
+                continue
+            live_price = safe_float(row.get("z"), 0.0)
+            if live_price <= 0:
+                bid_str = str(row.get("b") or "").split("_")[0]
+                live_price = safe_float(bid_str, 0.0)
+            prev_close = safe_float(row.get("y"), 0.0)
+            if live_price <= 0:
+                live_price = prev_close
+            if live_price <= 0:
+                continue
+            parsed[code] = {
+                "code": code,
+                "name": str(row.get("n") or code).strip(),
+                "price": round(live_price, 2),
+                "prev_close": round(prev_close or live_price, 2),
+                "quote_time": str(row.get("t") or now_time_str).strip() or now_time_str,
+            }
+
+        if parsed:
+            memory_cache.set(cache_key, parsed, ttl_seconds=MIS_CACHE_TTL_SECONDS, persist_disk=False)
+        return parsed
+
+    def _fetch_twse_mis_for_top5(self) -> bool:
+        items = self._get_top5_items()
+        if not items:
+            return False
+        codes = [it["code"] for it in items]
+        raw_map = self._fetch_twse_mis_raw(codes)
+        if not raw_map:
+            return False
+
+        item_map = {it["code"]: it for it in items}
+        updated_quotes: Dict[str, Dict[str, Any]] = {}
+
+        for code, raw_q in raw_map.items():
+            base_item = item_map.get(code)
+            if not base_item:
+                continue
+            metrics = recompute_live_metrics_for_price(
+                price=raw_q["price"],
+                prev_close=raw_q["prev_close"] or base_item["prev_close"],
+                est_dividend=base_item["est_dividend"],
+                fair_price_conservative=base_item["fair_price_conservative"],
+                total_score=base_item["total_score"],
+            )
+            updated_quotes[code] = {
+                "code": code,
+                "name": base_item["name"],
+                **metrics,
+                "est_dividend": base_item["est_dividend"],
+                "fair_price_conservative": base_item["fair_price_conservative"],
+                "quote_time": raw_q["quote_time"],
+            }
+
+        if not updated_quotes:
+            return False
+
+        with self._lock:
+            self._latest_quotes.update(updated_quotes)
+            self._last_poll_at = get_taipei_now().isoformat()
+            self._last_poll_source = "twse_mis_live"
+
+        if callable(self._on_quote_update):
+            self._on_quote_update(updated_quotes)
+        return True
+
+    def get_quotes_proxy(self, codes: Optional[List[str]] = None) -> Dict[str, Any]:
+        """
+        REST Proxy 端點（GET /api/quotes?codes=...）：
+        - 休市時段直接回傳最新收盤價（不請求 MIS）
+        - 開盤時段透過 20 秒記憶體快取代理查詢證交所 MIS，避免頻繁請求被擋
+        """
+        now_tp = get_taipei_now()
+        market_open = is_twse_market_open(now_tp)
+        items = self._get_top5_items()
+        item_map = {it["code"]: it for it in items}
+
+        target_codes = [c.strip() for c in (codes or []) if c.strip().isalnum()]
+        if not target_codes:
+            target_codes = [it["code"] for it in items]
+
+        quotes_out: Dict[str, Dict[str, Any]] = {}
+        source = "close_cache"
+
+        if market_open and target_codes:
+            raw_map = self._fetch_twse_mis_raw(target_codes)
+            if raw_map:
+                source = "twse_mis_cached_proxy"
+                for code, raw_q in raw_map.items():
+                    base = item_map.get(code)
+                    if base:
+                        metrics = recompute_live_metrics_for_price(
+                            price=raw_q["price"],
+                            prev_close=raw_q["prev_close"] or base["prev_close"],
+                            est_dividend=base["est_dividend"],
+                            fair_price_conservative=base["fair_price_conservative"],
+                            total_score=base["total_score"],
+                        )
+                        quotes_out[code] = {
+                            "code": code,
+                            "name": base["name"],
+                            **metrics,
+                            "est_dividend": base["est_dividend"],
+                            "fair_price_conservative": base["fair_price_conservative"],
+                            "quote_time": raw_q["quote_time"],
+                        }
+                    else:
+                        change = round(raw_q["price"] - raw_q["prev_close"], 2)
+                        change_pct = round((change / raw_q["prev_close"]) * 100.0, 2) if raw_q["prev_close"] > 0 else 0.0
+                        quotes_out[code] = {
+                            **raw_q,
+                            "change": change,
+                            "change_pct": change_pct,
+                        }
+
+        # 休市或 MIS 查無時，直接以最新收盤快取補足
+        for code in target_codes:
+            if code in quotes_out:
+                continue
+            with self._lock:
+                if code in self._latest_quotes:
+                    quotes_out[code] = self._latest_quotes[code]
+                    continue
+            base = item_map.get(code)
+            if base:
+                quotes_out[code] = {
+                    "code": code,
+                    "name": base["name"],
+                    "price": base["price"],
+                    "prev_close": base["prev_close"],
+                    "change": base["change"],
+                    "change_pct": base["change_pct"],
+                    "est_dividend": base["est_dividend"],
+                    "live_yield_pct": base["live_yield_pct"],
+                    "fair_price_conservative": base["fair_price_conservative"],
+                    "margin_of_safety_pct": base["margin_of_safety_pct"],
+                    "signal": base["signal"],
+                    "rating_label": base["rating_label"],
+                    "quote_time": base.get("quote_time") or now_tp.strftime("%H:%M:%S"),
+                }
+
+        return {
+            "timestamp": now_tp.isoformat(),
+            "taipei_time": now_tp.strftime("%H:%M:%S"),
+            "market_open": market_open,
+            "cache_ttl_seconds": MIS_CACHE_TTL_SECONDS,
+            "source": source,
+            "quotes": quotes_out,
+        }
+
+
+class StocksDividendModule(BaseModule):
+    module_id = "stocks"
+    name = "穩健價值股息每日精選 Top 5"
+    description = "證交所 6 支 OpenAPI + FinMind 5年財報季快取、5項硬性門檻、100分5維度模型與盤中 SSE 推播"
+
+    def __init__(self):
+        self.quote_broker = StockQuoteBroker(
+            get_top5_items_fn=self._get_current_top5_items_fast,
+            on_quote_update_fn=self._apply_live_quotes_to_ram,
+        )
+
+    def _get_current_top5_items_fast(self) -> List[Dict[str, Any]]:
+        """合併 Top 5 與「我的最愛」自選股供盤中單一共享 SSE 抓價器同步追蹤。"""
+        merged: Dict[str, Dict[str, Any]] = {}
+        val, _, _ = memory_cache.get(TOP5_CACHE_KEY)
+        if val and isinstance(val.get("items"), list):
+            for it in val["items"]:
+                merged[it["code"]] = it
+
+        favs = self._get_favorites_ram_or_db()
+        for fav in favs:
+            code = fav.get("code")
+            if code and code not in merged:
+                merged[code] = fav
+        return list(merged.values())
+
+    def _apply_live_quotes_to_ram(self, updated_quotes: Dict[str, Dict[str, Any]]) -> None:
+        val, _, ts = memory_cache.get(TOP5_CACHE_KEY)
+        if val and isinstance(val.get("items"), list):
+            changed = False
+            for item in val["items"]:
+                q = updated_quotes.get(item["code"])
+                if q:
+                    item["price"] = q["price"]
+                    item["prev_close"] = q["prev_close"]
+                    item["change"] = q["change"]
+                    item["change_pct"] = q["change_pct"]
+                    item["live_yield_pct"] = q["live_yield_pct"]
+                    item["margin_of_safety_pct"] = q["margin_of_safety_pct"]
+                    item["signal"] = q["signal"]
+                    item["rating_label"] = q["rating_label"]
+                    item["quote_time"] = q["quote_time"]
+                    changed = True
+            if changed:
+                memory_cache.set(TOP5_CACHE_KEY, val, ttl_seconds=TOP5_TTL_SECONDS, persist_disk=False, updated_at=ts)
+
+        favs, _, fav_ts = memory_cache.get(FAVORITES_CACHE_KEY)
+        if isinstance(favs, list):
+            fav_changed = False
+            for item in favs:
+                q = updated_quotes.get(item.get("code"))
+                if q:
+                    item["price"] = q["price"]
+                    item["prev_close"] = q["prev_close"]
+                    item["change"] = q["change"]
+                    item["change_pct"] = q["change_pct"]
+                    item["live_yield_pct"] = q["live_yield_pct"]
+                    item["margin_of_safety_pct"] = q["margin_of_safety_pct"]
+                    item["signal"] = q["signal"]
+                    item["rating_label"] = q["rating_label"]
+                    item["quote_time"] = q["quote_time"]
+                    fav_changed = True
+            if fav_changed:
+                memory_cache.set(FAVORITES_CACHE_KEY, favs, ttl_seconds=TOP5_TTL_SECONDS, persist_disk=False, updated_at=fav_ts)
+
+    # ------------------------------------------------------------------
+    # SQLite 讀寫（stock_daily_top5 + stock_screening_runs）
+    # ------------------------------------------------------------------
+    def _save_screening_result_to_db(self, result: Dict[str, Any], trigger_reason: str, started_at: str) -> Dict[str, Any]:
+        now_iso = get_taipei_now().isoformat()
+        trade_date = result["trade_date"]
+        top5_pairs = result["top5_pairs"]
+
+        summary_items = [pair[0] for pair in top5_pairs]
+
+        with get_db() as conn:
+            conn.execute("DELETE FROM stock_daily_top5 WHERE trade_date = ?", (trade_date,))
+            for summary, details in top5_pairs:
+                val = details["valuation_comparison"]
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO stock_daily_top5
+                    (trade_date, rank, code, name, market, sector, close_price, prev_close,
+                     avg_vol_5d_lots, est_dividend, est_yield_pct, payout_ratio_pct,
+                     fair_price_pe, fair_price_ddm, fair_price_conservative,
+                     margin_of_safety_pct, total_score, rating_label,
+                     summary_json, details_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        trade_date,
+                        summary["rank"],
+                        summary["code"],
+                        summary["name"],
+                        summary.get("market", "TWSE"),
+                        summary["sector"],
+                        summary["price"],
+                        summary["prev_close"],
+                        summary["avg_vol_5d_lots"],
+                        summary["est_dividend"],
+                        summary["live_yield_pct"],
+                        summary["payout_ratio_pct"],
+                        val["fair_price_pe"],
+                        val["fair_price_ddm"],
+                        val["fair_price_conservative"],
+                        summary["margin_of_safety_pct"],
+                        summary["total_score"],
+                        summary["rating_label"],
+                        json.dumps(summary, ensure_ascii=False),
+                        json.dumps(details, ensure_ascii=False),
+                        now_iso,
+                    ),
+                )
+
+            stats = result.get("stats", {})
+            conn.execute(
+                """
+                INSERT INTO stock_screening_runs
+                (trade_date, trigger_reason, status, stage1_total, stage1_candidates,
+                 hard_gate_passed, source_summary, error_message, started_at, finished_at)
+                VALUES (?, ?, 'success', ?, ?, ?, ?, '', ?, ?)
+                """,
+                (
+                    trade_date,
+                    trigger_reason,
+                    int(stats.get("stage1_total", 0)),
+                    int(stats.get("stage1_candidates", 0)),
+                    int(stats.get("hard_gate_passed", 0)),
+                    result["source"],
+                    started_at,
+                    now_iso,
+                ),
+            )
+
+        top5_payload = {
+            "trade_date": trade_date,
+            "updated_at": result["updated_at"],
+            "updated_at_display": result["updated_at_display"],
+            "fiscal_quarter": result["fiscal_quarter"],
+            "is_live_data": result["is_live_data"],
+            "source": result["source"],
+            "stats": result["stats"],
+            "items": summary_items,
+        }
+
+        # 同步寫入 RAM Cache 與磁碟 JSON 備援
+        memory_cache.set(TOP5_CACHE_KEY, top5_payload, ttl_seconds=TOP5_TTL_SECONDS, persist_disk=True)
+        for summary, details in top5_pairs:
+            memory_cache.set(
+                f"{DETAILS_CACHE_PREFIX}{summary['code']}",
+                details,
+                ttl_seconds=DETAILS_TTL_SECONDS,
+                persist_disk=False,
+            )
+        self.quote_broker.sync_from_top5(summary_items)
+        return top5_payload
+
+    def _load_latest_top5_from_sqlite(self) -> Optional[Dict[str, Any]]:
+        """冷啟動時直接從 SQLite stock_daily_top5 讀取最近一個交易日的 Top 5 摘要與明細。"""
+        with get_db() as conn:
+            latest_row = conn.execute(
+                "SELECT trade_date FROM stock_daily_top5 ORDER BY trade_date DESC LIMIT 1"
+            ).fetchone()
+            if not latest_row:
+                return None
+            trade_date = latest_row["trade_date"]
+            rows = conn.execute(
+                "SELECT summary_json, details_json, created_at FROM stock_daily_top5 WHERE trade_date = ? ORDER BY rank ASC",
+                (trade_date,),
+            ).fetchall()
+            if not rows:
+                return None
+
+            run_row = conn.execute(
+                "SELECT * FROM stock_screening_runs WHERE trade_date = ? AND status = 'success' ORDER BY id DESC LIMIT 1",
+                (trade_date,),
+            ).fetchone()
+
+        summary_items = []
+        for r in rows:
+            s = json.loads(r["summary_json"])
+            d = json.loads(r["details_json"])
+            # 若為舊版規則產生之快取（未達未來展望 >= 4.0 分門檻），忽略舊快取強制重新運算
+            outlook_s = float(s.get("outlook_score_5") or 0.0)
+            if outlook_s < MIN_OUTLOOK_SCORE_5:
+                return None
+            summary_items.append(s)
+            memory_cache.set(f"{DETAILS_CACHE_PREFIX}{s['code']}", d, ttl_seconds=DETAILS_TTL_SECONDS, persist_disk=False)
+
+        updated_iso = rows[0]["created_at"]
+        try:
+            updated_disp = datetime.fromisoformat(updated_iso).strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            updated_disp = updated_iso[:16]
+
+        source_str = run_row["source_summary"] if run_row else "SQLite 持久化歷史選股快取"
+        payload = {
+            "trade_date": trade_date,
+            "updated_at": updated_iso,
+            "updated_at_display": updated_disp,
+            "is_live_data": "離線" not in source_str,
+            "source": source_str,
+            "stats": {
+                "stage1_total": run_row["stage1_total"] if run_row else len(summary_items),
+                "stage1_candidates": run_row["stage1_candidates"] if run_row else len(summary_items),
+                "hard_gate_passed": run_row["hard_gate_passed"] if run_row else len(summary_items),
+            },
+            "items": summary_items,
+        }
+        memory_cache.set(TOP5_CACHE_KEY, payload, ttl_seconds=TOP5_TTL_SECONDS, persist_disk=False)
+        self.quote_broker.sync_from_top5(summary_items)
+        return payload
+
+    # ------------------------------------------------------------------
+    # 對外讀取 API（永遠從 RAM / SQLite 毫秒級回傳，絕不阻塞外部網路）
+    # ------------------------------------------------------------------
+    def get_top5_summary(self) -> Tuple[Dict[str, Any], str]:
+        today_str = get_taipei_now().strftime("%Y-%m-%d")
+
+        # 1. RAM 記憶體快取優先
+        cached, is_fresh, _ = memory_cache.get(TOP5_CACHE_KEY)
+        if cached is not None:
+            is_today = cached.get("trade_date") == today_str
+            is_live = cached.get("is_live_data", False)
+            if (not is_fresh) or (not is_today) or (not is_live):
+                self.trigger_recompute_async(reason="stale_ram_revalidate")
+            payload = dict(cached)
+            payload["cache_layer"] = "ram"
+            payload["is_updating"] = memory_cache.is_job_running(RECOMPUTE_JOB_KEY)
+            payload["favorite_codes"] = [f["code"] for f in self._get_favorites_ram_or_db()]
+            payload["sse_status"] = self.quote_broker.status()
+            return payload, ("HIT-RAM" if (is_fresh and is_today) else "STALE-RAM")
+
+        # 2. 冷啟動 SQLite 磁碟備援
+        db_val = self._load_latest_top5_from_sqlite()
+        if db_val is not None:
+            if db_val.get("trade_date") != today_str or not db_val.get("is_live_data"):
+                self.trigger_recompute_async(reason="cold_start_sqlite_revalidate")
+            payload = dict(db_val)
+            payload["cache_layer"] = "disk_sqlite"
+            payload["is_updating"] = memory_cache.is_job_running(RECOMPUTE_JOB_KEY)
+            payload["favorite_codes"] = [f["code"] for f in self._get_favorites_ram_or_db()]
+            payload["sse_status"] = self.quote_broker.status()
+            return payload, "DISK-BACKUP"
+
+        # 3. 磁碟 JSON 備援
+        disk_val, disk_fresh, _ = memory_cache.load_disk(TOP5_CACHE_KEY, ttl_seconds=TOP5_TTL_SECONDS)
+        if disk_val is not None:
+            self.quote_broker.sync_from_top5(disk_val.get("items", []))
+            if (not disk_fresh) or disk_val.get("trade_date") != today_str:
+                self.trigger_recompute_async(reason="cold_start_json_revalidate")
+            payload = dict(disk_val)
+            payload["cache_layer"] = "disk_json"
+            payload["is_updating"] = memory_cache.is_job_running(RECOMPUTE_JOB_KEY)
+            payload["favorite_codes"] = [f["code"] for f in self._get_favorites_ram_or_db()]
+            payload["sse_status"] = self.quote_broker.status()
+            return payload, "DISK-BACKUP"
+
+        # 4. 全新環境首次啟動（立即以內建 5 年基準池通過相同硬性門檻與 100 分模型產出，背景同時抓證交所與 FinMind）
+        started_at = get_taipei_now().isoformat()
+        bootstrap_res = run_daily_screening_pipeline(allow_live_network=False)
+        top5_payload = self._save_screening_result_to_db(bootstrap_res, "first_boot_baseline", started_at)
+        self.trigger_recompute_async(reason="first_boot_live_fetch")
+
+        payload = dict(top5_payload)
+        payload["cache_layer"] = "bootstrap_ram"
+        payload["is_updating"] = True
+        payload["favorite_codes"] = [f["code"] for f in self._get_favorites_ram_or_db()]
+        payload["sse_status"] = self.quote_broker.status()
+        return payload, "BOOTSTRAP"
+
+    def trigger_recompute_async(self, reason: str = "manual") -> bool:
+        """非阻塞背景觸發完整三階段選股；已有任務執行中則忽略重複觸發。"""
+        return memory_cache.trigger_background(
+            RECOMPUTE_JOB_KEY,
+            lambda: self._run_recompute_sync(reason=reason),
+        )
+
+    def _run_recompute_sync(self, reason: str = "manual") -> Dict[str, Any]:
+        started_at = get_taipei_now().isoformat()
+        result = run_daily_screening_pipeline(allow_live_network=True)
+        top5_payload = self._save_screening_result_to_db(result, reason, started_at)
+        self.quote_broker.broadcast(
+            "top5_updated",
+            {
+                "updated_at": top5_payload["updated_at"],
+                "updated_at_display": top5_payload["updated_at_display"],
+                "source": top5_payload["source"],
+            },
+        )
+        return top5_payload
+
+    # ------------------------------------------------------------------
+    # 個股詳情懶載入（GET /api/stock/{code}/details）
+    # ------------------------------------------------------------------
+    def _fetch_mops_news_for_code(self, code: str) -> List[Dict[str, Any]]:
+        mops_key = "twse_mops_all_news_v2"
+        all_news, is_fresh, _ = memory_cache.get(mops_key)
+        if all_news is None or not is_fresh:
+            fetched = http_get_json(TWSE_MOPS_NEWS_URL, timeout=5.0)
+            if isinstance(fetched, list) and fetched:
+                all_news = fetched
+                memory_cache.set(mops_key, all_news, ttl_seconds=1800, persist_disk=False)
+            elif all_news is None:
+                all_news = []
+
+        matched = []
+        for row in all_news:
+            if str(row.get("公司代號") or "").strip() == code:
+                matched.append({
+                    "date": str(row.get("發言日期") or ""),
+                    "time": str(row.get("發言時間") or ""),
+                    "title": str(row.get("主旨 ") or row.get("主旨") or "重大訊息公告").strip(),
+                    "content": str(row.get("說明") or "").strip() or "請參閱公開資訊觀測站完整公告。",
+                })
+                if len(matched) >= 4:
+                    break
+        return matched
+
+    def get_stock_details(self, code: str) -> Optional[Dict[str, Any]]:
+        clean_code = str(code or "").strip()
+        if not clean_code or not clean_code.isalnum():
+            return None
+
+        # 確保 Top 5 已載入
+        self.get_top5_summary()
+
+        cache_key = f"{DETAILS_CACHE_PREFIX}{clean_code}"
+        detail, _, _ = memory_cache.get(cache_key)
+        cache_layer = "ram"
+
+        if detail is None:
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT details_json FROM stock_daily_top5 WHERE code = ? ORDER BY trade_date DESC LIMIT 1",
+                    (clean_code,),
+                ).fetchone()
+                if row:
+                    detail = json.loads(row["details_json"])
+                    memory_cache.set(cache_key, detail, ttl_seconds=DETAILS_TTL_SECONDS, persist_disk=False)
+                    cache_layer = "disk_sqlite"
+                else:
+                    fav_row = conn.execute(
+                        "SELECT details_json FROM stock_favorites WHERE code = ?",
+                        (clean_code,),
+                    ).fetchone()
+                    if fav_row and fav_row["details_json"] not in ("", "{}"):
+                        detail = json.loads(fav_row["details_json"])
+                        memory_cache.set(cache_key, detail, ttl_seconds=DETAILS_TTL_SECONDS, persist_disk=False)
+                        cache_layer = "favorites_sqlite"
+
+        # 若仍無快取（例如使用者自行搜尋非 Top 5 個股），即時執行單檔體檢並快取
+        if detail is None:
+            analyzed = analyze_single_stock(clean_code, allow_live_network=True)
+            if not analyzed:
+                return None
+            detail = analyzed["details"]
+            memory_cache.set(cache_key, detail, ttl_seconds=DETAILS_TTL_SECONDS, persist_disk=False)
+            cache_layer = "analyzed_live"
+
+        # 同步最新盤中即時價至估值比較區塊
+        top5_items = self._get_current_top5_items_fast()
+        live_item = next((x for x in top5_items if x["code"] == clean_code), None)
+        out = dict(detail)
+        if live_item and "valuation_comparison" in out:
+            vc = dict(out["valuation_comparison"])
+            vc["current_price"] = live_item["price"]
+            vc["margin_of_safety_pct"] = live_item["margin_of_safety_pct"]
+            out["valuation_comparison"] = vc
+
+        # 補上最新重大訊息（RAM 30 分鐘快取）
+        if "material_news" not in out:
+            out["material_news"] = self._fetch_mops_news_for_code(clean_code)
+            memory_cache.set(cache_key, out, ttl_seconds=DETAILS_TTL_SECONDS, persist_disk=False)
+
+        out["cache_layer"] = cache_layer
+        return out
+
+    # ------------------------------------------------------------------
+    # 自訂搜尋代碼/名稱、單檔即時體檢與「我的最愛」自選股清單 CRUD
+    # ------------------------------------------------------------------
+    def _get_favorites_ram_or_db(self) -> List[Dict[str, Any]]:
+        cached, _, _ = memory_cache.get(FAVORITES_CACHE_KEY)
+        if isinstance(cached, list):
+            return cached
+
+        items: List[Dict[str, Any]] = []
+        with get_db() as conn:
+            rows = conn.execute(
+                "SELECT code, name, sector, note, summary_json, details_json, added_at FROM stock_favorites ORDER BY added_at DESC"
+            ).fetchall()
+            for r in rows:
+                try:
+                    summary = json.loads(r["summary_json"]) if r["summary_json"] else {}
+                except Exception:
+                    summary = {}
+                if not summary or not summary.get("code"):
+                    summary = {
+                        "code": r["code"],
+                        "name": r["name"],
+                        "sector": r["sector"],
+                        "price": 0.0,
+                        "prev_close": 0.0,
+                        "change": 0.0,
+                        "change_pct": 0.0,
+                        "est_dividend": 0.0,
+                        "live_yield_pct": 0.0,
+                        "fair_price_conservative": 0.0,
+                        "margin_of_safety_pct": 0.0,
+                        "payout_ratio_pct": 0.0,
+                        "avg_vol_5d_lots": 0.0,
+                        "pe_ratio": 0.0,
+                        "pb_ratio": 0.0,
+                        "total_score": 0.0,
+                        "signal": "watch",
+                        "rating_label": "自選觀察",
+                        "highlights": [],
+                    }
+                summary["note"] = r["note"] or ""
+                summary["added_at"] = r["added_at"]
+                summary["is_favorite"] = True
+                items.append(summary)
+
+        memory_cache.set(FAVORITES_CACHE_KEY, items, ttl_seconds=TOP5_TTL_SECONDS, persist_disk=False)
+        if items:
+            self.quote_broker.sync_from_top5(items)
+        return items
+
+    def list_favorites(self) -> Dict[str, Any]:
+        favs = self._get_favorites_ram_or_db()
+        return {
+            "ok": True,
+            "total": len(favs),
+            "favorite_codes": [f["code"] for f in favs],
+            "items": favs,
+        }
+
+    def search_stocks(self, query: str, limit: int = 12) -> Dict[str, Any]:
+        matches = search_market_directory(query, limit=limit)
+        fav_codes = {f["code"] for f in self._get_favorites_ram_or_db()}
+        top5_map = {it["code"]: it for it in self._get_current_top5_items_fast()}
+        results = []
+        for m in matches:
+            code = m["code"]
+            live = top5_map.get(code)
+            results.append({
+                "code": code,
+                "name": m["name"],
+                "sector": m.get("sector", "台灣上市股"),
+                "price": live["price"] if live else m["close"],
+                "change": live["change"] if live else m["change"],
+                "change_pct": live["change_pct"] if live else m["change_pct"],
+                "pe_ratio": m.get("pe_now", 0.0),
+                "pb_ratio": m.get("pb_now", 0.0),
+                "twse_yield": m.get("twse_yield", 0.0),
+                "day_vol_lots": m.get("day_vol_lots", 0.0),
+                "is_favorite": code in fav_codes,
+                "in_top5": code in top5_map and bool(top5_map[code].get("rank")),
+            })
+        return {
+            "ok": True,
+            "query": query,
+            "total": len(results),
+            "results": results,
+        }
+
+    def analyze_stock(self, code: str) -> Optional[Dict[str, Any]]:
+        clean_code = str(code or "").strip().upper()
+        if not clean_code or not clean_code.isalnum():
+            return None
+
+        fav_codes = {f["code"] for f in self._get_favorites_ram_or_db()}
+        # 1. 若已在今日 Top 5，直接複用精準評分與明細（零重複計算）
+        top5_val, _ = self.get_top5_summary()
+        top5_match = next((x for x in top5_val.get("items", []) if x["code"] == clean_code), None)
+        if top5_match:
+            details = self.get_stock_details(clean_code)
+            summary = dict(top5_match)
+            summary["is_favorite"] = clean_code in fav_codes
+            summary["hard_gates_passed"] = True
+            summary["hard_gates_failed"] = []
+            return {
+                "ok": True,
+                "summary": summary,
+                "details": details,
+                "has_full_5y_data": True,
+                "hard_gates_passed": True,
+                "hard_gates_failed": [],
+                "is_favorite": clean_code in fav_codes,
+            }
+
+        # 2. 否則執行任意上市個股即時體檢
+        analyzed = analyze_single_stock(clean_code, allow_live_network=True)
+        if not analyzed:
+            return None
+
+        summary = dict(analyzed["summary"])
+        details = dict(analyzed["details"])
+        summary["is_favorite"] = clean_code in fav_codes
+
+        # 快取明細於 RAM，展開或收藏後瞬間回應
+        memory_cache.set(
+            f"{DETAILS_CACHE_PREFIX}{clean_code}",
+            details,
+            ttl_seconds=DETAILS_TTL_SECONDS,
+            persist_disk=False,
+        )
+        return {
+            "ok": True,
+            "summary": summary,
+            "details": details,
+            "has_full_5y_data": analyzed["has_full_5y_data"],
+            "hard_gates_passed": analyzed["hard_gates_passed"],
+            "hard_gates_failed": analyzed["hard_gates_failed"],
+            "is_favorite": clean_code in fav_codes,
+        }
+
+    def toggle_favorite(self, code: str, note: str = "") -> Dict[str, Any]:
+        clean_code = str(code or "").strip().upper()
+        if not clean_code or not clean_code.isalnum():
+            return {"ok": False, "error": "無效的股票代號"}
+
+        removed_name = None
+        with get_db() as conn:
+            existing = conn.execute(
+                "SELECT code, name FROM stock_favorites WHERE code = ?",
+                (clean_code,),
+            ).fetchone()
+            if existing:
+                conn.execute("DELETE FROM stock_favorites WHERE code = ?", (clean_code,))
+                removed_name = existing["name"]
+
+        if removed_name is not None:
+            memory_cache.delete(FAVORITES_CACHE_KEY)
+            favs = self._get_favorites_ram_or_db()
+            return {
+                "ok": True,
+                "favorited": False,
+                "code": clean_code,
+                "name": removed_name,
+                "favorites": favs,
+                "favorite_codes": [f["code"] for f in favs],
+            }
+
+        # 尚未收藏：取得該股最新體檢摘要與明細後寫入 SQLite 永久保存
+        analyzed = self.analyze_stock(clean_code)
+        if not analyzed:
+            return {"ok": False, "error": f"查無此上市股票代號：{clean_code}"}
+
+        summary = dict(analyzed["summary"])
+        details = dict(analyzed["details"])
+        now_iso = get_taipei_now().isoformat()
+        summary["added_at"] = now_iso
+        summary["note"] = str(note or "").strip()
+        summary["is_favorite"] = True
+
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO stock_favorites
+                (code, name, sector, note, summary_json, details_json, added_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_code,
+                    summary["name"],
+                    summary.get("sector", ""),
+                    summary["note"],
+                    json.dumps(summary, ensure_ascii=False),
+                    json.dumps(details, ensure_ascii=False),
+                    now_iso,
+                ),
+            )
+
+        memory_cache.delete(FAVORITES_CACHE_KEY)
+        favs = self._get_favorites_ram_or_db()
+        self.quote_broker.sync_from_top5([summary])
+        return {
+            "ok": True,
+            "favorited": True,
+            "code": clean_code,
+            "name": summary["name"],
+            "item": summary,
+            "favorites": favs,
+            "favorite_codes": [f["code"] for f in favs],
+        }
+
+    def delete_favorite(self, code: str) -> Dict[str, Any]:
+        clean_code = str(code or "").strip().upper()
+        if not clean_code:
+            return {"ok": False, "error": "請提供股票代號"}
+        with get_db() as conn:
+            cur = conn.execute("DELETE FROM stock_favorites WHERE code = ?", (clean_code,))
+            deleted = cur.rowcount > 0
+        memory_cache.delete(FAVORITES_CACHE_KEY)
+        favs = self._get_favorites_ram_or_db()
+        return {
+            "ok": deleted,
+            "code": clean_code,
+            "favorites": favs,
+            "favorite_codes": [f["code"] for f in favs],
+        }
+
+    # ------------------------------------------------------------------
+    # 啟動預熱 & 交易日 15:30 定時排程
+    # ------------------------------------------------------------------
+    def on_startup(self) -> None:
+        today_str = get_taipei_now().strftime("%Y-%m-%d")
+        loaded = self._load_latest_top5_from_sqlite()
+        if loaded is not None:
+            if loaded.get("trade_date") != today_str or not loaded.get("is_live_data"):
+                self.trigger_recompute_async(reason="startup_warmup_refresh")
+        else:
+            started_at = get_taipei_now().isoformat()
+            bootstrap_res = run_daily_screening_pipeline(allow_live_network=False)
+            self._save_screening_result_to_db(bootstrap_res, "startup_baseline", started_at)
+            self.trigger_recompute_async(reason="startup_warmup_live")
+
+    def on_cron_tick(self, now_dt: datetime) -> None:
+        now_tp = get_taipei_now()
+        self.quote_broker.ensure_poller_if_needed()
+
+        if now_tp.weekday() < 5 and now_tp.hour == 15 and now_tp.minute == 30:
+            today_str = now_tp.strftime("%Y-%m-%d")
+            job_key = "stocks_daily_1530"
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT last_run_date FROM cron_logs WHERE job_key = ?",
+                    (job_key,),
+                ).fetchone()
+                if row and row["last_run_date"] == today_str:
+                    return
+                conn.execute(
+                    "INSERT OR REPLACE INTO cron_logs (job_key, last_run_date, last_run_slot, updated_at) VALUES (?, ?, ?, ?)",
+                    (job_key, today_str, "15:30", now_tp.isoformat()),
+                )
+            self.trigger_recompute_async(reason="daily_1530_close")
+
+
+stocks_module = StocksDividendModule()

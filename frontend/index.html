@@ -81,6 +81,10 @@
           <i data-lucide="sprout" class="w-3.5 h-3.5"></i>
           <span>買菜行情</span>
         </button>
+        <button type="button" class="nav-pill" data-view-nav="stocks">
+          <i data-lucide="trending-up" class="w-3.5 h-3.5"></i>
+          <span>價值股息</span>
+        </button>
       </nav>
 
       <!-- 右側工具列 -->
@@ -97,7 +101,7 @@
 
         <button type="button" id="btn-open-plugin-modal" class="icon-btn relative" title="系統狀態與模組管理" aria-label="系統狀態與模組管理">
           <i data-lucide="blocks" class="w-4 h-4"></i>
-          <span id="plugin-count" class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[10px] font-bold flex items-center justify-center">5</span>
+          <span id="plugin-count" class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[10px] font-bold flex items-center justify-center">6</span>
         </button>
 
         <button type="button" id="btn-open-settings" class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold transition-colors shadow-sm">
@@ -113,6 +117,9 @@
     <!-- 模組 1：天氣預報 -->
     <section id="widget-slot-top" data-slot-module="weather" aria-label="氣象資訊區"></section>
 
+    <!-- 模組 6：每日價值股息 Top 5（盤中 SSE 即時推播 + RAM 快取） -->
+    <section id="widget-slot-stocks" data-slot-module="stocks" aria-label="每日價值股息 Top 5"></section>
+
     <!-- 模組 2 & 3：外食三選一 + 每兩小時自煮正餐推薦 -->
     <section id="middle-grid" class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <div id="widget-slot-left" data-slot-module="dining" class="lg:col-span-5 min-w-0" aria-label="今日三餐外食推薦"></div>
@@ -127,10 +134,14 @@
   </main>
 
   <!-- 手機版底部導覽列 -->
-  <nav class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200 dark:border-zinc-800 px-1.5 py-1.5 grid grid-cols-6 gap-0.5" aria-label="手機導覽列">
+  <nav class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200 dark:border-zinc-800 px-1 py-1.5 grid grid-cols-7 gap-0.5" aria-label="手機導覽列">
     <button type="button" class="mobile-nav-btn active" data-view-nav="overview">
       <i data-lucide="layout-grid" class="w-4 h-4"></i>
       <span>總覽</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view-nav="stocks">
+      <i data-lucide="trending-up" class="w-4 h-4"></i>
+      <span>股息</span>
     </button>
     <button type="button" class="mobile-nav-btn" data-view-nav="weather">
       <i data-lucide="cloud-sun" class="w-4 h-4"></i>

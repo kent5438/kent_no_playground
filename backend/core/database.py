@@ -177,6 +177,81 @@ def init_db():
         _ensure_column(cur, "shopping_history", "google_maps_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(cur, "shopping_locations", "google_maps_url", "TEXT NOT NULL DEFAULT ''")
 
+        # Module 6: 穩健價值股息每日精選 Top 5 - 近 5 年歷史財報與現金流季度快取
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS stock_financial_cache_5y (
+                code TEXT PRIMARY KEY,
+                market TEXT NOT NULL DEFAULT 'TWSE',
+                fiscal_quarter TEXT NOT NULL,
+                eps_5y_json TEXT NOT NULL,
+                cashflow_5y_json TEXT NOT NULL,
+                dividends_5y_json TEXT NOT NULL,
+                pe_5y_median REAL,
+                avg_vol_5d_lots REAL,
+                source TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+        # Module 6: 每日精選 Top 5 摘要與完整評分明細
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS stock_daily_top5 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trade_date TEXT NOT NULL,
+                rank INTEGER NOT NULL,
+                code TEXT NOT NULL,
+                name TEXT NOT NULL,
+                market TEXT NOT NULL DEFAULT 'TWSE',
+                sector TEXT NOT NULL DEFAULT '',
+                close_price REAL NOT NULL,
+                prev_close REAL NOT NULL,
+                avg_vol_5d_lots REAL NOT NULL,
+                est_dividend REAL NOT NULL,
+                est_yield_pct REAL NOT NULL,
+                payout_ratio_pct REAL NOT NULL,
+                fair_price_pe REAL NOT NULL,
+                fair_price_ddm REAL NOT NULL,
+                fair_price_conservative REAL NOT NULL,
+                margin_of_safety_pct REAL NOT NULL,
+                total_score REAL NOT NULL,
+                rating_label TEXT NOT NULL,
+                summary_json TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(trade_date, rank)
+            )
+        """)
+
+        # Module 6: 每日選股排程執行狀態與稽核紀錄
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS stock_screening_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trade_date TEXT NOT NULL,
+                trigger_reason TEXT NOT NULL,
+                status TEXT NOT NULL,
+                stage1_total INTEGER DEFAULT 0,
+                stage1_candidates INTEGER DEFAULT 0,
+                hard_gate_passed INTEGER DEFAULT 0,
+                source_summary TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                started_at TEXT NOT NULL,
+                finished_at TEXT
+            )
+        """)
+
+        # Module 6: 股市我的最愛自選清單（永久保存，不受隔日清理影響）
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS stock_favorites (
+                code TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sector TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                summary_json TEXT NOT NULL DEFAULT '{}',
+                details_json TEXT NOT NULL DEFAULT '{}',
+                added_at TEXT NOT NULL
+            )
+        """)
+
         # Initialize default settings if missing
         now = datetime.now().isoformat()
         defaults = {

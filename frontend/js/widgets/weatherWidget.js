@@ -54,6 +54,57 @@ export const WeatherWidget = {
       ? new Date(weatherData.updated_at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })
       : "";
 
+    const aqi = weatherData.air_quality || {
+      aqi: 38,
+      pm2_5: 10.5,
+      pm10: 18.2,
+      ozone: 48,
+      level: "good",
+      label: "良好",
+      advice: "空氣品質清新，適合戶外活動與開窗通風",
+    };
+
+    const aqiThemeMap = {
+      good: {
+        box: "border-emerald-300/80 dark:border-emerald-800/80 bg-gradient-to-r from-emerald-50/90 via-teal-50/70 to-white dark:from-emerald-950/45 dark:via-teal-950/30 dark:to-zinc-900",
+        badge: "bg-emerald-600 text-white",
+        num: "text-emerald-700 dark:text-emerald-300",
+        bar: "bg-emerald-500",
+      },
+      moderate: {
+        box: "border-amber-300/80 dark:border-amber-800/80 bg-gradient-to-r from-amber-50/90 via-yellow-50/70 to-white dark:from-amber-950/45 dark:via-yellow-950/25 dark:to-zinc-900",
+        badge: "bg-amber-500 text-white",
+        num: "text-amber-700 dark:text-amber-300",
+        bar: "bg-amber-500",
+      },
+      sensitive: {
+        box: "border-orange-300/90 dark:border-orange-800/80 bg-gradient-to-r from-orange-50/90 via-amber-50/70 to-white dark:from-orange-950/45 dark:via-amber-950/25 dark:to-zinc-900",
+        badge: "bg-orange-600 text-white",
+        num: "text-orange-700 dark:text-orange-300",
+        bar: "bg-orange-500",
+      },
+      unhealthy: {
+        box: "border-rose-300/90 dark:border-rose-800/80 bg-gradient-to-r from-rose-50/90 via-red-50/70 to-white dark:from-rose-950/45 dark:via-red-950/25 dark:to-zinc-900",
+        badge: "bg-rose-600 text-white",
+        num: "text-rose-700 dark:text-rose-300",
+        bar: "bg-rose-500",
+      },
+      very_unhealthy: {
+        box: "border-purple-300/90 dark:border-purple-800/80 bg-gradient-to-r from-purple-50/90 via-fuchsia-50/70 to-white dark:from-purple-950/45 dark:via-fuchsia-950/25 dark:to-zinc-900",
+        badge: "bg-purple-600 text-white",
+        num: "text-purple-700 dark:text-purple-300",
+        bar: "bg-purple-500",
+      },
+      hazardous: {
+        box: "border-red-400/90 dark:border-red-900 bg-gradient-to-r from-red-100/90 via-rose-50/70 to-white dark:from-red-950/60 dark:via-rose-950/35 dark:to-zinc-900",
+        badge: "bg-red-800 text-white",
+        num: "text-red-800 dark:text-red-300",
+        bar: "bg-red-700",
+      },
+    };
+    const aqiTheme = aqiThemeMap[aqi.level] || aqiThemeMap.good;
+    const aqiBarPct = Math.max(6, Math.min(100, Math.round((Number(aqi.aqi) / 200) * 100)));
+
     currentContainer.innerHTML = `
       <article class="ui-card">
         <div class="ui-card-header">
@@ -138,6 +189,65 @@ export const WeatherWidget = {
 
               <div class="flex-1">
                 ${activeView === "hourly" ? this.renderHourlyHtml(weatherData.hourly) : this.renderWeeklyHtml(weatherData.weekly)}
+              </div>
+            </div>
+          </div>
+
+          <!-- 空氣品質監測放大專區 (AQI / PM2.5 / PM10 / 臭氧與活動建議) -->
+          <div class="mt-5 rounded-2xl border-2 ${aqiTheme.box} p-4 sm:p-5 shadow-sm">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <!-- 左側：放大顯示 AQI 主數值與狀態燈號 -->
+              <div class="flex items-center gap-4">
+                <div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/90 dark:bg-zinc-900/90 border border-zinc-200/70 dark:border-zinc-700 flex flex-col items-center justify-center shadow-sm shrink-0">
+                  <span class="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">AQI</span>
+                  <span class="text-2xl sm:text-3xl font-black tabular-nums leading-none mt-0.5 ${aqiTheme.num}">${aqi.aqi}</span>
+                </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-base sm:text-lg font-extrabold tracking-tight text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5">
+                      <i data-lucide="wind" class="w-4 h-4 sm:w-5 sm:h-5 ${aqiTheme.num}"></i>
+                      <span>即時空氣品質</span>
+                    </span>
+                    <span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs sm:text-sm font-bold shadow-sm ${aqiTheme.badge}">
+                      ${aqi.label}
+                    </span>
+                  </div>
+                  <p class="text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 mt-1 leading-snug">
+                    ${aqi.advice}
+                  </p>
+                </div>
+              </div>
+
+              <!-- 右側：放大版 PM2.5 / PM10 / 臭氧數值格 -->
+              <div class="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0 md:min-w-[320px]">
+                <div class="rounded-xl bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5 text-center">
+                  <div class="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">PM2.5</div>
+                  <div class="text-lg sm:text-xl font-extrabold text-zinc-900 dark:text-zinc-50 tabular-nums mt-0.5">${aqi.pm2_5}</div>
+                  <div class="text-[10px] text-zinc-400">μg/m³</div>
+                </div>
+                <div class="rounded-xl bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5 text-center">
+                  <div class="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">PM10</div>
+                  <div class="text-lg sm:text-xl font-extrabold text-zinc-900 dark:text-zinc-50 tabular-nums mt-0.5">${aqi.pm10}</div>
+                  <div class="text-[10px] text-zinc-400">μg/m³</div>
+                </div>
+                <div class="rounded-xl bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5 text-center">
+                  <div class="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">臭氧 O₃</div>
+                  <div class="text-lg sm:text-xl font-extrabold text-zinc-900 dark:text-zinc-50 tabular-nums mt-0.5">${aqi.ozone ?? "--"}</div>
+                  <div class="text-[10px] text-zinc-400">μg/m³</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 空氣品質等級刻度條 -->
+            <div class="mt-3.5 space-y-1">
+              <div class="h-2 rounded-full bg-zinc-200/80 dark:bg-zinc-800 overflow-hidden">
+                <div class="h-full rounded-full ${aqiTheme.bar} transition-all duration-300" style="width: ${aqiBarPct}%"></div>
+              </div>
+              <div class="flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                <span>0 良好</span>
+                <span>50 普通</span>
+                <span>100 敏感族群留意</span>
+                <span>150+ 不健康</span>
               </div>
             </div>
           </div>

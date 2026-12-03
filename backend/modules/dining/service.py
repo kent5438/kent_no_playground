@@ -18,6 +18,7 @@ import urllib.request
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 
+from backend.core.cache import get_taipei_now, memory_cache
 from backend.core.config import Config
 from backend.core.database import get_db, get_settings
 from backend.core.module_registry import BaseModule
@@ -134,66 +135,16 @@ class DiningModule(BaseModule):
     name = "住家周邊外食三選一"
     description = "每日 06:00 (早餐)、10:00 (午餐)、16:00 (晚餐) 依據住家座標與設定半徑，精準篩選周邊餐廳隨機推薦 3 間"
 
-    def get_today_recommendations(self, force_refresh_period: Optional[str] = None) -> Dict[str, Any]:
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        settings = get_settings()
+    def _dining_ram_key(self, today_str: str, settings: Dict[str, Any]) -> str:
+        return f"dining_{today_str}_{float(settings['lat']):.4f}_{float(settings['lng']):.4f}_{int(settings['radius'])}"
 
-        if force_refresh_period:
-            if force_refresh_period == "all":
-                for p in MEAL_PERIODS:
-                    self.generate_for_period(p, today_str, settings)
-            elif force_refresh_period in MEAL_PERIODS:
-                self.generate_for_period(force_refresh_period, today_str, settings)
-
-        results = {}
-        with get_db() as conn:
-            for period_id, meta in MEAL_PERIODS.items():
-                row = conn.execute(
-                    """
-                    SELECT places_json, source, created_at, scheduled_time, lat, lng, radius
-                    FROM dining_recommendations
-                    WHERE date_str = ? AND meal_period = ?
-                    ORDER BY id DESC LIMIT 1
-                    """,
-                    (today_str, period_id),
-                ).fetchone()
-
-                # 檢查是否座標/半徑已變更、或為舊版未校對快取，若是則自動重新依據新設定篩選
-                need_regen = False
-                if not row:
-                    need_regen = True
-                else:
-                    lat_changed = abs(float(row["lat"]) - float(settings["lat"])) > 0.0001
-                    lng_changed = abs(float(row["lng"]) - float(settings["lng"])) > 0.0001
-                    radius_changed = int(row["radius"]) != int(settings["radius"])
-                    is_old_unverified = "設定 GOOGLE_MAPS_API_KEY 可啟用即時搜尋" in (row["source"] or "")
-                    if lat_changed or lng_changed or radius_changed or is_old_unverified:
-                        need_regen = True
-
-                if need_regen:
-                    generated = self.generate_for_period(period_id, today_str, settings)
-                    results[period_id] = generated
-                else:
-                    places_loaded = json.loads(row["places_json"])
-                    # 再次防禦性確保回傳結果皆在設定半徑內
-                    radius_m = int(settings["radius"])
-                    places_filtered = [p for p in places_loaded if int(p.get("distance_meters", 0)) <= radius_m]
-                    results[period_id] = {
-                        "period": period_id,
-                        "label": meta["label"],
-                        "icon": meta["icon"],
-                        "scheduled_time": row["scheduled_time"],
-                        "places": places_filtered,
-                        "source": row["source"],
-                        "updated_at": row["created_at"],
-                    }
-
-        now_hour = datetime.now().hour
+    def _build_response_envelope(self, today_str: str, settings: Dict[str, Any], results: Dict[str, Any], cache_layer: str = "ram") -> Dict[str, Any]:
+        now_hour = get_taipei_now().hour
         active_period = "breakfast" if now_hour < 10 else ("lunch" if now_hour < 16 else "dinner")
-
         return {
             "date": today_str,
             "active_period": active_period,
+            "cache_layer": cache_layer,
             "location": {
                 "county": settings["county"],
                 "town": settings["town"],
@@ -208,6 +159,112 @@ class DiningModule(BaseModule):
             ],
             "periods": results,
         }
+
+    def _refresh_periods_background(self, period_ids: List[str], today_str: str, settings: Dict[str, Any]) -> None:
+        for pid in period_ids:
+            self.generate_for_period(pid, today_str, settings)
+        # 刷新完成後清除舊 RAM 快取，下次讀取或立即回填最新結果
+        memory_cache.delete_prefix("dining_")
+        self.get_today_recommendations(force_refresh_period=None, _allow_bg=False)
+
+    def get_today_recommendations(self, force_refresh_period: Optional[str] = None, _allow_bg: bool = True) -> Dict[str, Any]:
+        today_str = get_taipei_now().strftime("%Y-%m-%d")
+        settings = get_settings()
+        ram_key = self._dining_ram_key(today_str, settings)
+
+        if force_refresh_period:
+            if force_refresh_period == "all":
+                for p in MEAL_PERIODS:
+                    self.generate_for_period(p, today_str, settings)
+            elif force_refresh_period in MEAL_PERIODS:
+                self.generate_for_period(force_refresh_period, today_str, settings)
+            memory_cache.delete_prefix("dining_")
+        else:
+            # 1. RAM 記憶體快取優先（< 1ms）
+            ram_val, ram_fresh, _ = memory_cache.get(ram_key)
+            if ram_val is not None and ram_fresh:
+                return ram_val
+
+        # 2. 讀取 SQLite 磁碟備援；若缺席或座標改變，先回傳即時在地篩選並在背景更新真實地圖 API（絕不阻塞首頁）
+        results = {}
+        missing_periods: List[str] = []
+        with get_db() as conn:
+            for period_id, meta in MEAL_PERIODS.items():
+                row = conn.execute(
+                    """
+                    SELECT places_json, source, created_at, scheduled_time, lat, lng, radius
+                    FROM dining_recommendations
+                    WHERE date_str = ? AND meal_period = ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (today_str, period_id),
+                ).fetchone()
+
+                need_regen = False
+                if not row:
+                    need_regen = True
+                else:
+                    lat_changed = abs(float(row["lat"]) - float(settings["lat"])) > 0.0001
+                    lng_changed = abs(float(row["lng"]) - float(settings["lng"])) > 0.0001
+                    radius_changed = int(row["radius"]) != int(settings["radius"])
+                    is_old_unverified = "設定 GOOGLE_MAPS_API_KEY 可啟用即時搜尋" in (row["source"] or "")
+                    if lat_changed or lng_changed or radius_changed or is_old_unverified:
+                        need_regen = True
+
+                if need_regen:
+                    missing_periods.append(period_id)
+                    # 立即可用之本地校對店家篩選（0 外部網路阻塞），背景同時補抓即時 API
+                    fast_places = self._select_curated_places(
+                        period_id,
+                        float(settings["lat"]),
+                        float(settings["lng"]),
+                        int(settings["radius"]),
+                        settings["county"],
+                        settings["town"],
+                        set(),
+                    )
+                    results[period_id] = {
+                        "period": period_id,
+                        "label": meta["label"],
+                        "icon": meta["icon"],
+                        "scheduled_time": meta["scheduled_time"],
+                        "places": fast_places,
+                        "source": "已校對在地真實店家快取（背景同步地圖 API 中）",
+                        "updated_at": get_taipei_now().isoformat(),
+                    }
+                else:
+                    places_loaded = json.loads(row["places_json"])
+                    radius_m = int(settings["radius"])
+                    places_filtered = [p for p in places_loaded if int(p.get("distance_meters", 0)) <= radius_m]
+                    results[period_id] = {
+                        "period": period_id,
+                        "label": meta["label"],
+                        "icon": meta["icon"],
+                        "scheduled_time": row["scheduled_time"],
+                        "places": places_filtered,
+                        "source": row["source"],
+                        "updated_at": row["created_at"],
+                    }
+
+        payload = self._build_response_envelope(
+            today_str,
+            settings,
+            results,
+            cache_layer="disk_sqlite" if not missing_periods else "bootstrap_local",
+        )
+        memory_cache.set(ram_key, payload, ttl_seconds=1800, persist_disk=False)
+
+        if missing_periods and _allow_bg:
+            memory_cache.trigger_background(
+                f"dining_bg_{today_str}",
+                lambda: self._refresh_periods_background(missing_periods, today_str, settings),
+            )
+
+        return payload
+
+    def on_startup(self) -> None:
+        """啟動預熱：預載今日外食快取至 RAM，缺席時於背景自動更新。"""
+        self.get_today_recommendations(force_refresh_period=None, _allow_bg=True)
 
     def generate_for_period(self, period_id: str, today_str: Optional[str] = None, settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         today_str = today_str or datetime.now().strftime("%Y-%m-%d")
