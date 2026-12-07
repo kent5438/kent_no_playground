@@ -9,6 +9,9 @@ services:
       - ./app.py:/app/app.py
       - ./backend:/app/backend
       - ./frontend:/app/frontend
+      - ./.env:/app/.env:ro
+    env_file:
+      - .env
     environment:
       - PYTHONUNBUFFERED=1
 

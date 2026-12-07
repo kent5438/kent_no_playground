@@ -42,10 +42,246 @@ export const PRICE_STATUS_THRESHOLDS = {
 /** localStorage Key 定義 */
 export const STORAGE_KEYS = {
   SELECTED_MARKET: "market_price_selected_market_v1",
-  CACHE_PREFIX: "market_price_cache_v1_",
+  CACHE_PREFIX: "market_price_cache_v2_",
   SHOPPING_LIST: "market_price_shopping_list_v1",
   CART_EXPANDED: "market_price_cart_expanded_v1",
 };
+
+/** 批發早市拍賣基準與降級提示文案常數（符合農業部 ID: 037 拍賣規格） */
+export const AUCTION_PRICE_BASIS_LABEL = "資料基準：批發市場早市拍賣價";
+export const VARIETY_FALLBACK_NOTICE =
+  "目前無該單一品種獨立拍賣數據，以上為該水果大類批發參考價（可參考上價作為頂級品種指標）";
+
+/**
+ * 農業部農產品交易行情 API（ID: 037）獨立品種代碼對照表
+ * 針對具備獨立「作物代號 (CropCode)」或「作物名稱 (CropName)」之熱門品種精準比對；
+ * 若該市場當日查無該單一品種成交，則自動依 fallbackCropNames / fallbackMainName 降級顯示水果大類參考價。
+ */
+export const VARIETY_CODE_REGISTRY = [
+  {
+    id: "pineapple_jinzuan",
+    keywords: ["金鑽鳳梨", "鳳梨-金鑽", "金鑽", "台農17號", "台農17號鳳梨", "b2"],
+    cropCodes: ["B2"],
+    cropNamePatterns: ["鳳梨-金鑽", "金鑽"],
+    mainName: "鳳梨",
+    displayName: "鳳梨-金鑽（金鑽鳳梨）",
+    fallbackCropNames: ["鳳梨-其他", "鳳梨-進口", "鳳梨"],
+    fallbackMainName: "鳳梨",
+    isFruit: true,
+  },
+  {
+    id: "pineapple_milk",
+    keywords: ["牛奶鳳梨", "鳳梨-牛奶", "台農20號", "b6"],
+    cropCodes: ["B6"],
+    cropNamePatterns: ["鳳梨-牛奶", "牛奶鳳梨"],
+    mainName: "鳳梨",
+    displayName: "鳳梨-牛奶（牛奶鳳梨）",
+    fallbackCropNames: ["鳳梨-其他", "鳳梨-進口", "鳳梨"],
+    fallbackMainName: "鳳梨",
+    isFruit: true,
+  },
+  {
+    id: "pineapple_honey",
+    keywords: ["甜蜜蜜鳳梨", "鳳梨-甜蜜蜜", "台農16號", "b5"],
+    cropCodes: ["B5"],
+    cropNamePatterns: ["鳳梨-甜蜜蜜", "甜蜜蜜"],
+    mainName: "鳳梨",
+    displayName: "鳳梨-甜蜜蜜",
+    fallbackCropNames: ["鳳梨-其他", "鳳梨-進口", "鳳梨"],
+    fallbackMainName: "鳳梨",
+    isFruit: true,
+  },
+  {
+    id: "melon_kamila",
+    keywords: ["哈密瓜-卡蜜拉", "卡蜜拉", "卡蜜拉哈密瓜", "嘉義極光", "極光哈密瓜", "洋香瓜-卡蜜拉"],
+    cropCodes: ["W1", "W5"],
+    cropNamePatterns: ["洋香瓜-卡蜜拉", "哈密瓜-卡蜜拉", "卡蜜拉"],
+    mainName: "洋香瓜",
+    displayName: "哈密瓜-卡蜜拉",
+    fallbackCropNames: ["洋香瓜-網狀紅肉", "洋香瓜-其他", "洋香瓜"],
+    fallbackMainName: "洋香瓜",
+    isFruit: true,
+  },
+  {
+    id: "mango_irwin",
+    keywords: ["愛文芒果", "芒果-愛文", "愛文", "r1"],
+    cropCodes: ["R1"],
+    cropNamePatterns: ["芒果-愛文", "愛文"],
+    mainName: "芒果",
+    displayName: "芒果-愛文（愛文芒果）",
+    fallbackCropNames: ["芒果-其他", "芒果-改良種", "芒果"],
+    fallbackMainName: "芒果",
+    isFruit: true,
+  },
+  {
+    id: "mango_jinhuang",
+    keywords: ["金煌芒果", "芒果-金煌", "金煌", "r2"],
+    cropCodes: ["R2"],
+    cropNamePatterns: ["芒果-金煌", "金煌"],
+    mainName: "芒果",
+    displayName: "芒果-金煌（金煌芒果）",
+    fallbackCropNames: ["芒果-其他", "芒果-改良種", "芒果"],
+    fallbackMainName: "芒果",
+    isFruit: true,
+  },
+  {
+    id: "mango_yuwen",
+    keywords: ["玉文芒果", "芒果-玉文", "玉文", "r5"],
+    cropCodes: ["R5"],
+    cropNamePatterns: ["芒果-玉文", "玉文"],
+    mainName: "芒果",
+    displayName: "芒果-玉文（玉文芒果）",
+    fallbackCropNames: ["芒果-其他", "芒果-改良種", "芒果"],
+    fallbackMainName: "芒果",
+    isFruit: true,
+  },
+  {
+    id: "waxapple_blackpearl",
+    keywords: ["黑珍珠蓮霧", "蓮霧-黑珍珠", "黑珍珠", "q1"],
+    cropCodes: ["Q1"],
+    cropNamePatterns: ["蓮霧-黑珍珠", "黑珍珠"],
+    mainName: "蓮霧",
+    displayName: "蓮霧-黑珍珠",
+    fallbackCropNames: ["蓮霧-其他", "蓮霧"],
+    fallbackMainName: "蓮霧",
+    isFruit: true,
+  },
+  {
+    id: "guava_pearl",
+    keywords: ["珍珠芭樂", "番石榴-珍珠芭", "珍珠芭", "p1"],
+    cropCodes: ["P1"],
+    cropNamePatterns: ["番石榴-珍珠芭", "珍珠芭"],
+    mainName: "番石榴",
+    displayName: "番石榴-珍珠芭（珍珠芭樂）",
+    fallbackCropNames: ["番石榴-其他", "番石榴"],
+    fallbackMainName: "番石榴",
+    isFruit: true,
+  },
+  {
+    id: "guava_emperor",
+    keywords: ["帝王芭樂", "番石榴-帝王芭", "帝王芭", "p3"],
+    cropCodes: ["P3"],
+    cropNamePatterns: ["番石榴-帝王芭", "帝王芭"],
+    mainName: "番石榴",
+    displayName: "番石榴-帝王芭（帝王芭樂）",
+    fallbackCropNames: ["番石榴-其他", "番石榴"],
+    fallbackMainName: "番石榴",
+    isFruit: true,
+  },
+  {
+    id: "grape_kyoho",
+    keywords: ["巨峰葡萄", "葡萄-巨峰", "巨峰", "s1"],
+    cropCodes: ["S1"],
+    cropNamePatterns: ["葡萄-巨峰", "巨峰"],
+    mainName: "葡萄",
+    displayName: "葡萄-巨峰",
+    fallbackCropNames: ["葡萄-進口", "葡萄-其他", "葡萄"],
+    fallbackMainName: "葡萄",
+    isFruit: true,
+  },
+  {
+    id: "custardapple_pineapple",
+    keywords: ["鳳梨釋迦", "釋迦-鳳梨釋迦", "番荔枝-鳳梨", "m2"],
+    cropCodes: ["M2"],
+    cropNamePatterns: ["釋迦-鳳梨", "番荔枝-鳳梨", "鳳梨釋迦"],
+    mainName: "釋迦",
+    displayName: "釋迦-鳳梨釋迦",
+    fallbackCropNames: ["釋迦-其他", "釋迦", "番荔枝"],
+    fallbackMainName: "釋迦",
+    isFruit: true,
+  },
+  {
+    id: "apple_fuji",
+    keywords: ["富士蘋果", "蘋果-富士", "x69"],
+    cropCodes: ["X69"],
+    cropNamePatterns: ["蘋果-富士", "富士"],
+    mainName: "蘋果",
+    displayName: "蘋果-富士",
+    fallbackCropNames: ["蘋果-進口", "蘋果-其他", "蘋果"],
+    fallbackMainName: "蘋果",
+    isFruit: true,
+  },
+];
+
+/**
+ * 水果大類降級對照規則：
+ * 當使用者搜尋新興品種（如：青森蘋果、晴王麝香葡萄、淡雪白草莓、芒果鳳梨、夕張哈密瓜）
+ * 或輸入「新品種水果 / 進口水果」等無獨立代碼品項時，自動降級抓該水果大類的通用資料（如「鳳梨-其他」、「蘋果-進口」）。
+ */
+export const FRUIT_CATEGORY_FALLBACK_RULES = [
+  {
+    categoryLabel: "鳳梨大類",
+    triggers: ["鳳梨", "芒果鳳梨", "甘蔗鳳梨", "蘋果鳳梨", "釋迦鳳梨", "金桂花鳳梨", "西瓜鳳梨", "冬蜜鳳梨"],
+    preferredGenericNames: ["鳳梨-其他", "鳳梨-進口"],
+    mainNames: ["鳳梨"],
+  },
+  {
+    categoryLabel: "蘋果大類",
+    triggers: ["蘋果", "青森", "土岐", "秋映", "蜜蘋果", "青龍", "王林", "世界一", "華盛頓", "紐西蘭蘋果", "紅顏蘋果"],
+    preferredGenericNames: ["蘋果-進口", "蘋果-其他"],
+    mainNames: ["蘋果"],
+  },
+  {
+    categoryLabel: "洋香瓜／哈密瓜大類",
+    triggers: ["哈密瓜", "洋香瓜", "卡蜜拉", "阿露斯", "夕張", "靜岡", "極光", "網紋瓜", "蜜世界"],
+    preferredGenericNames: ["洋香瓜-其他", "洋香瓜-網狀紅肉", "洋香瓜-進口"],
+    mainNames: ["洋香瓜", "甜瓜"],
+  },
+  {
+    categoryLabel: "芒果大類",
+    triggers: ["芒果", "蜜雪", "夏雪", "烏香", "西施", "水蜜桃芒果", "紅龍芒果", "杉林一號"],
+    preferredGenericNames: ["芒果-其他", "芒果-改良種"],
+    mainNames: ["芒果"],
+  },
+  {
+    categoryLabel: "葡萄大類",
+    triggers: ["葡萄", "麝香", "晴王", "貓眼", "無籽葡萄", "秋脆", "綠葡萄", "黑葡萄"],
+    preferredGenericNames: ["葡萄-進口", "葡萄-其他"],
+    mainNames: ["葡萄"],
+  },
+  {
+    categoryLabel: "草莓大類",
+    triggers: ["草莓", "白草莓", "淡雪", "甘王", "豐香", "香水草莓", "美姬草莓", "熊本草莓"],
+    preferredGenericNames: ["草莓-其他", "草莓-進口"],
+    mainNames: ["草莓"],
+  },
+  {
+    categoryLabel: "水梨大類",
+    triggers: ["梨", "甘露梨", "雪梨", "寶島甘露", "豐水梨", "新興梨", "水梨", "西洋梨"],
+    preferredGenericNames: ["梨-其他", "梨-進口"],
+    mainNames: ["梨"],
+  },
+  {
+    categoryLabel: "蓮霧大類",
+    triggers: ["蓮霧", "黑金剛", "黑糖芭比", "巴掌蓮霧", "子彈蓮霧", "白蓮霧"],
+    preferredGenericNames: ["蓮霧-其他"],
+    mainNames: ["蓮霧"],
+  },
+  {
+    categoryLabel: "芭樂大類",
+    triggers: ["芭樂", "番石榴", "紅心芭樂", "彩虹芭樂", "脆芭樂", "香水芭樂"],
+    preferredGenericNames: ["番石榴-其他"],
+    mainNames: ["番石榴"],
+  },
+  {
+    categoryLabel: "柑橘大類",
+    triggers: ["橘子", "柑", "茂谷", "砂糖橘", "不知火", "凸頂柑", "佛利蒙", "美人柑", "蜜柑", "柳丁", "柳橙", "臍橙"],
+    preferredGenericNames: ["椪柑-其他", "柳橙-其他", "桶柑-其他"],
+    mainNames: ["椪柑", "桶柑", "茂谷柑", "柳橙"],
+  },
+  {
+    categoryLabel: "奇異果／進口水果大類",
+    triggers: ["奇異果", "黃金奇異果", "寶石紅奇異果", "櫻桃", "藍莓", "水蜜桃", "進口桃"],
+    preferredGenericNames: ["奇異果-進口", "蘋果-進口", "葡萄-進口"],
+    mainNames: ["奇異果", "櫻桃", "桃", "蘋果"],
+  },
+  {
+    categoryLabel: "通用水果大類",
+    triggers: ["新品種水果", "新品種", "新興品種", "進口水果", "進口細分", "頂級水果", "特殊水果", "水果"],
+    preferredGenericNames: ["鳳梨-其他", "蘋果-進口", "番石榴-其他", "蓮霧-其他"],
+    mainNames: ["鳳梨", "蘋果", "番石榴", "蓮霧", "洋香瓜", "椪柑"],
+  },
+];
 
 /**
  * 預設批發市場下拉選單

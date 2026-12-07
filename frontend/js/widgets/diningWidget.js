@@ -6,6 +6,8 @@ import { showToast, refreshIcons } from "../core/widgetRegistry.js";
 let currentContainer = null;
 let diningData = null;
 let selectedPeriod = null; // 'breakfast' | 'lunch' | 'dinner'
+let bootstrapPollTimer = null;
+let bootstrapPollAttempts = 0;
 
 export const DiningWidget = {
   id: "dining",
@@ -23,12 +25,26 @@ export const DiningWidget = {
   },
 
   async loadData() {
+    if (bootstrapPollTimer) {
+      clearTimeout(bootstrapPollTimer);
+      bootstrapPollTimer = null;
+    }
     const res = await fetch("/api/modules/dining");
     diningData = await res.json();
     if (!selectedPeriod) {
       selectedPeriod = diningData.active_period || "lunch";
     }
     this.render();
+
+    // 若背景正在同步 Google Maps / OSM 即時資料，自動靜默補抓最新結果並更新畫面
+    if (diningData.cache_layer === "bootstrap_local" && bootstrapPollAttempts < 6) {
+      bootstrapPollAttempts += 1;
+      bootstrapPollTimer = setTimeout(() => {
+        this.loadData();
+      }, 1500);
+    } else {
+      bootstrapPollAttempts = 0;
+    }
   },
 
   async rerollCurrentPeriod() {
@@ -131,8 +147,8 @@ export const DiningWidget = {
                     </div>
 
                     <div class="flex items-center flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      <span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
-                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                      <span class="inline-flex items-center gap-1 ${place.is_open === false ? "text-zinc-500 dark:text-zinc-400" : "text-emerald-600 dark:text-emerald-400"} font-medium">
+                        <span class="w-1.5 h-1.5 rounded-full ${place.is_open === false ? "bg-zinc-400" : "bg-emerald-500"}"></span>
                         ${place.open_status_text || "營業中"}
                       </span>
                       <span class="inline-flex items-center gap-1">

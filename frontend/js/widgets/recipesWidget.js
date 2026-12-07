@@ -1,36 +1,50 @@
 /**
- * 模組 3：每兩小時自煮正餐推薦與歷史紀錄 UI 元件（Tailwind CSS + Lucide Icons）
- * - 每 2 小時自動推薦 5 道家常下飯菜，不連續重複
- * - 「我的最愛」永久收藏（完整食譜永久儲存於 SQLite，不受隔日清空影響）
- * - 「新增食材與製作食譜」：可新增/管理個人手邊食材清單（永久保存），勾選食材一鍵製作專屬食譜
+ * 模組 3：每兩小時自煮正餐與三菜一湯 UI 元件（Tailwind CSS + Lucide Icons）
+ * - 每 2 小時自動推薦 4 菜 1 湯，並提供下拉式推薦類型切換（均衡 4菜1湯 / 暖胃湯品 / 家常下飯菜）
+ * - 「每日三菜一湯」：整體四道食譜、統合備料清單、省時平行備菜與開火順序，支援永久收藏整套
+ * - 「從我的最愛組合三菜一湯」：勾選最愛料理或一鍵智慧配對，不足自動補齊並規劃備菜動線
+ * - 「食材製譜」：個人手邊食材庫 + 支援純湯品風格下拉選單
  * - 匯入食材至採買清單時絕不預設為「全聯」
  */
 import { showToast, widgetRegistry, refreshIcons } from "../core/widgetRegistry.js";
 
 let currentContainer = null;
 let recipesData = null;
-let activeTab = "latest"; // 'latest' | 'ingredients' | 'favorites' | 'history'
+let activeTab = "latest"; // 'latest' | 'mealset' | 'ingredients' | 'favorites' | 'history'
+let latestModeDraft = "balanced"; // 'balanced' | 'soup' | 'dishes'
+let mealSetSubTab = "daily"; // 'daily' | 'from_favorites'
+let mealSetServingsDraft = "2-3 人份";
+let favBuilderSelectedKeys = [];
+let favBuilderAutoFill = true;
+let selectedCustomMealSetId = null;
+
 let selectedCustomBatchId = null;
 let addIngredientDraft = "";
 let servingsDraft = "2 人份";
 let preferenceDraft = "";
 let favoriteSearchQuery = "";
+let favoriteFilterType = "all"; // 'all' | 'meal_sets' | 'dishes' | 'soups'
+
 let currentModalRecipe = null;
 let currentModalSourceLabel = "";
+let currentModalMealSet = null;
+let currentModalMealSetSource = "";
+let mealSetModalTab = "prep"; // 'prep' | 'dishes' | 'shopping'
+let mealSetModalDishIdx = 0; // 0..3 or -1 for all
 let modalHandlersBound = false;
 
 const QUICK_INGREDIENTS = [
   "雞腿肉",
   "豬五花",
+  "排骨",
   "牛肉片",
   "雞蛋",
   "豆腐",
   "蝦仁",
   "高麗菜",
+  "白蘿蔔",
   "番茄",
   "杏鮑菇",
-  "馬鈴薯",
-  "洋蔥",
   "蒜頭",
 ];
 
@@ -59,10 +73,34 @@ function formatDateTimeShort(isoStr) {
   }
 }
 
+function isSoupRecipe(recipe) {
+  if (!recipe || typeof recipe !== "object") return false;
+  if (String(recipe.dish_type || "").toLowerCase() === "soup") return true;
+  const cat = String(recipe.category || "");
+  const title = String(recipe.title || "");
+  const tags = (recipe.tags || []).join(" ");
+  return cat.includes("湯") || tags.includes("湯品") || title.endsWith("湯") || title.endsWith("羹");
+}
+
+function roleBadgeStyle(role) {
+  switch (role) {
+    case "主菜":
+      return "bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border-amber-200/80 dark:border-amber-800/70";
+    case "配菜":
+      return "bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300 border-sky-200/80 dark:border-sky-800/70";
+    case "時蔬":
+      return "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/70";
+    case "湯品":
+      return "bg-teal-100 text-teal-800 dark:bg-teal-950/80 dark:text-teal-300 border-teal-200/80 dark:border-teal-800/70";
+    default:
+      return "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700";
+  }
+}
+
 export const RecipesWidget = {
   id: "recipes",
-  name: "每兩小時自煮正餐推薦",
-  description: "每 2 小時生成 5 道家常正餐，支援永久我的最愛收藏、新增食材庫並依據食材製作食譜",
+  name: "自煮正餐與三菜一湯",
+  description: "每 2 小時 4 菜 1 湯推薦、每日三菜一湯與平行備菜順序、從我的最愛組套餐、食材製譜與永久收藏",
   slotSelector: "#widget-slot-right",
 
   async mount(container) {
@@ -78,7 +116,13 @@ export const RecipesWidget = {
   async loadData() {
     const res = await fetch("/api/modules/recipes");
     recipesData = await res.json();
+    this.pruneDeletedSelectedFavorites();
     this.render();
+  },
+
+  pruneDeletedSelectedFavorites() {
+    const validKeys = new Set(recipesData?.favorite_keys || []);
+    favBuilderSelectedKeys = favBuilderSelectedKeys.filter((k) => validKeys.has(k));
   },
 
   isFavorited(recipe) {
@@ -87,16 +131,123 @@ export const RecipesWidget = {
     return (recipesData?.favorite_keys || []).includes(key);
   },
 
-  async triggerNewBatch() {
+  isMealSetFavorited(mealSet) {
+    const key = String(mealSet?.set_key || "").trim();
+    if (!key) return false;
+    return (recipesData?.favorite_meal_set_keys || []).includes(key);
+  },
+
+  async triggerNewBatch(mode = latestModeDraft) {
+    latestModeDraft = mode || "balanced";
     const res = await fetch("/api/modules/recipes/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ mode: latestModeDraft }),
     });
     recipesData = await res.json();
     activeTab = "latest";
     this.render();
-    showToast("已生成新一輪 5 道不重複家常正餐");
+    const labelMap = {
+      balanced: "新一輪 4 菜 1 湯家常正餐",
+      soup: "新一輪 5 道暖胃家常湯品",
+      dishes: "新一輪 5 道下飯家常菜",
+    };
+    showToast(`已生成${labelMap[latestModeDraft] || "新一輪家常正餐"}`);
+  },
+
+  async regenerateDailyMealSet() {
+    const res = await fetch("/api/modules/recipes/meal-set/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ servings: mealSetServingsDraft }),
+    });
+    const json = await res.json();
+    if (!json.ok) {
+      showToast(json.error || "重新生成三菜一湯失敗");
+      return;
+    }
+    recipesData = json.data;
+    activeTab = "mealset";
+    mealSetSubTab = "daily";
+    this.render();
+    showToast(`已換一套今日三菜一湯：${json.meal_set?.title || ""}`);
+  },
+
+  async buildMealSetFromFavorites(useSmartAutoPick = false) {
+    const favs = recipesData?.favorites || [];
+    if (!favs.length) {
+      showToast("請先在推薦料理中收藏至少 1 道至「我的最愛」");
+      return false;
+    }
+    const keysToSend = useSmartAutoPick ? [] : [...favBuilderSelectedKeys];
+    if (!useSmartAutoPick && !keysToSend.length) {
+      showToast("請先勾選至少 1 道最愛料理，或點擊「智慧配對」");
+      return false;
+    }
+
+    const res = await fetch("/api/modules/recipes/meal-set/from-favorites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        favorite_keys: keysToSend,
+        servings: mealSetServingsDraft,
+        auto_fill: favBuilderAutoFill,
+      }),
+    });
+    const json = await res.json();
+    if (!json.ok) {
+      showToast(json.error || "製作三菜一湯失敗");
+      return false;
+    }
+    recipesData = json.data;
+    selectedCustomMealSetId = json.meal_set?.set_id || null;
+    activeTab = "mealset";
+    mealSetSubTab = "from_favorites";
+    this.render();
+    showToast(`已組合三菜一湯：${json.meal_set?.title || ""}`);
+    return true;
+  },
+
+  async deleteCustomMealSet(setId) {
+    const res = await fetch("/api/modules/recipes/meal-set/custom/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ set_id: setId }),
+    });
+    const json = await res.json();
+    if (json.ok) {
+      recipesData = json.data;
+      if (selectedCustomMealSetId === setId) {
+        selectedCustomMealSetId = recipesData.latest_favorite_meal_set?.set_id || null;
+      }
+      this.render();
+      showToast("已刪除該筆組合紀錄");
+    }
+  },
+
+  async toggleFavoriteMealSet(mealSet, sourceLabel = "") {
+    if (!mealSet) return;
+    const res = await fetch("/api/modules/recipes/meal-set/favorites/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        meal_set: mealSet,
+        source_label: sourceLabel || (mealSet.source_mode === "from_favorites" ? "從最愛組合三菜一湯" : "每日三菜一湯"),
+      }),
+    });
+    const json = await res.json();
+    if (!json.ok) {
+      showToast(`收藏套餐失敗：${json.error || "請稍後再試"}`);
+      return;
+    }
+    recipesData = json.data;
+    this.render();
+    this.syncMealSetModalFavButton();
+    if (json.favorited) {
+      showToast(`已將三菜一湯「${mealSet.title}」永久收藏至我的最愛`);
+    } else {
+      showToast(`已從我的最愛移除套餐「${mealSet.title}」`);
+    }
   },
 
   async toggleFavorite(recipe, sourceLabel = "") {
@@ -115,8 +266,12 @@ export const RecipesWidget = {
       return;
     }
     recipesData = json.data;
+    this.pruneDeletedSelectedFavorites();
     this.render();
     this.syncModalFavoriteButton();
+    if (currentModalMealSet && !document.getElementById("meal-set-modal")?.classList.contains("hidden")) {
+      this.renderMealSetModalBody();
+    }
 
     if (json.favorited) {
       showToast(`已將「${recipe.title}」永久儲存至我的最愛`);
@@ -251,19 +406,54 @@ export const RecipesWidget = {
     const latest = recipesData.latest;
     const history = recipesData.history || [];
     const favorites = recipesData.favorites || [];
+    const favoriteMealSets = recipesData.favorite_meal_sets || [];
+    const totalFavCount = favorites.length + favoriteMealSets.length;
     const customBatches = recipesData.custom_batches || [];
     const userIngredients = recipesData.user_ingredients || [];
 
     let tabContentHtml = "";
     if (activeTab === "latest") {
       tabContentHtml = this.renderLatestHtml(latest);
+    } else if (activeTab === "mealset") {
+      tabContentHtml = this.renderMealSetTabHtml();
     } else if (activeTab === "ingredients") {
       tabContentHtml = this.renderIngredientsWorkbenchHtml(userIngredients, customBatches);
     } else if (activeTab === "favorites") {
-      tabContentHtml = this.renderFavoritesHtml(favorites);
+      tabContentHtml = this.renderFavoritesHtml(favorites, favoriteMealSets);
     } else {
       tabContentHtml = this.renderHistoryHtml(history);
     }
+
+    // 卡片右上角動作依目前分頁保持精簡單一 CTA，避免版面擁擠
+    let headerActionHtml = `
+      <button type="button" class="ui-btn-primary !h-8 !px-3" id="btn-generate-recipes">
+        <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+        <span>換新一輪</span>
+      </button>
+    `;
+    if (activeTab === "mealset") {
+      headerActionHtml =
+        mealSetSubTab === "daily"
+          ? `<button type="button" class="ui-btn-primary !h-8 !px-3" id="btn-header-regen-mealset">
+               <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+               <span>換一套</span>
+             </button>`
+          : `<button type="button" class="ui-btn-secondary !h-8 !px-3" id="btn-header-smart-fav-set">
+               <i data-lucide="wand-sparkles" class="w-3.5 h-3.5"></i>
+               <span>智慧配對</span>
+             </button>`;
+    } else if (activeTab === "favorites") {
+      headerActionHtml = `
+        <button type="button" class="ui-btn-primary !h-8 !px-3" id="btn-jump-fav-composer">
+          <i data-lucide="utensils" class="w-3.5 h-3.5"></i>
+          <span>組三菜一湯</span>
+        </button>
+      `;
+    }
+
+    const aiBadge = recipesData.llm_enabled
+      ? `${escapeHtml(recipesData.llm_model || "gemini-4-hydrogen")} · ${escapeHtml(recipesData.llm_thinking_level || "medium")}`
+      : "本地智慧食譜引擎";
 
     currentContainer.innerHTML = `
       <article class="ui-card">
@@ -273,38 +463,38 @@ export const RecipesWidget = {
               <i data-lucide="chef-hat" class="w-4 h-4"></i>
             </div>
             <div class="min-w-0">
-              <h2 class="text-sm sm:text-base font-bold tracking-tight truncate">每兩小時自煮正餐推薦</h2>
-              <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate">每 2 小時更新 5 道家常菜 • 支援新增食材製譜與永久收藏</p>
+              <h2 class="text-sm sm:text-base font-bold tracking-tight truncate">每兩小時自煮正餐與三菜一湯</h2>
+              <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate">每 2 小時 4 菜 1 湯 • 每日三菜一湯備菜動線 • 最愛收藏</p>
             </div>
           </div>
 
-          <button type="button" class="ui-btn-primary !h-8 !px-3" id="btn-generate-recipes">
-            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
-            <span>換新一輪</span>
-          </button>
+          ${headerActionHtml}
         </div>
 
         <div class="ui-card-body space-y-4">
-          <!-- 現代化四分頁切換 -->
-          <div class="seg-tabs w-full sm:w-auto">
-            <button type="button" class="seg-tab ${activeTab === "latest" ? "active" : ""}" data-recipe-tab="latest">
+          <!-- 簡潔五分頁切換（單行緊湊排版，手機自動換行或滑動） -->
+          <div class="seg-tabs w-full flex-wrap">
+            <button type="button" class="seg-tab !px-2.5 !text-xs ${activeTab === "latest" ? "active" : ""}" data-recipe-tab="latest">
               <i data-lucide="flame" class="w-3.5 h-3.5"></i>
               <span>最新推薦</span>
-              <span class="text-[11px] opacity-65 tabular-nums">${escapeHtml(latest ? latest.slot_time : recipesData.current_slot)}</span>
             </button>
-            <button type="button" class="seg-tab ${activeTab === "ingredients" ? "active" : ""}" data-recipe-tab="ingredients">
+            <button type="button" class="seg-tab !px-2.5 !text-xs ${activeTab === "mealset" ? "active" : ""}" data-recipe-tab="mealset">
+              <i data-lucide="soup" class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400"></i>
+              <span>三菜一湯</span>
+            </button>
+            <button type="button" class="seg-tab !px-2.5 !text-xs ${activeTab === "ingredients" ? "active" : ""}" data-recipe-tab="ingredients">
               <i data-lucide="carrot" class="w-3.5 h-3.5"></i>
               <span>食材製譜</span>
-              ${userIngredients.length ? `<span class="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold">${userIngredients.length}</span>` : ""}
+              ${userIngredients.length ? `<span class="px-1.5 rounded-full text-[10px] bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold tabular-nums">${userIngredients.length}</span>` : ""}
             </button>
-            <button type="button" class="seg-tab ${activeTab === "favorites" ? "active" : ""}" data-recipe-tab="favorites">
-              <i data-lucide="heart" class="w-3.5 h-3.5 ${favorites.length ? "text-rose-500 fill-rose-500" : ""}"></i>
+            <button type="button" class="seg-tab !px-2.5 !text-xs ${activeTab === "favorites" ? "active" : ""}" data-recipe-tab="favorites">
+              <i data-lucide="heart" class="w-3.5 h-3.5 ${totalFavCount ? "text-rose-500 fill-rose-500" : ""}"></i>
               <span>我的最愛</span>
-              <span class="px-1.5 rounded-full text-[10px] bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold tabular-nums">${favorites.length}</span>
+              <span class="px-1.5 rounded-full text-[10px] bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold tabular-nums">${totalFavCount}</span>
             </button>
-            <button type="button" class="seg-tab ${activeTab === "history" ? "active" : ""}" data-recipe-tab="history">
+            <button type="button" class="seg-tab !px-2.5 !text-xs ${activeTab === "history" ? "active" : ""}" data-recipe-tab="history">
               <i data-lucide="history" class="w-3.5 h-3.5"></i>
-              <span>今日歷史</span>
+              <span>歷史</span>
               <span class="text-[11px] opacity-65 tabular-nums">${history.length}</span>
             </button>
           </div>
@@ -313,8 +503,8 @@ export const RecipesWidget = {
         </div>
 
         <div class="ui-card-footer">
-          <span class="truncate max-w-[65%]">${escapeHtml(latest ? latest.source : "家常食譜引擎")}</span>
-          <span>今日 ${history.length} 輪 • 永久收藏 ${favorites.length} 道</span>
+          <span class="truncate max-w-[60%]">${escapeHtml(aiBadge)}</span>
+          <span>單道收藏 ${favorites.length} • 套餐收藏 ${favoriteMealSets.length}</span>
         </div>
       </article>
     `;
@@ -332,6 +522,7 @@ export const RecipesWidget = {
     } = options;
 
     const favorited = this.isFavorited(recipe);
+    const isSoup = isSoupRecipe(recipe);
     const encodedRecipe = encodeURIComponent(JSON.stringify(recipe));
     const encodedSource = encodeURIComponent(sourceLabel);
 
@@ -350,22 +541,32 @@ export const RecipesWidget = {
          </div>`
       : "";
 
+    const numberBadgeClass = isFavoriteView
+      ? "bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400"
+      : isSoup
+      ? "bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300"
+      : "bg-orange-100/80 dark:bg-orange-950/80 text-orange-700 dark:text-orange-300";
+
+    const categoryBadgeClass = isSoup
+      ? "bg-teal-100/90 dark:bg-teal-950 text-teal-800 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800"
+      : "bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300";
+
     return `
       <div
-        class="group rounded-xl border ${favorited ? "border-rose-200/90 dark:border-rose-900/70 bg-rose-50/20 dark:bg-rose-950/10" : "border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/40 dark:bg-zinc-950/40"} hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-900 p-3.5 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        class="group rounded-xl border ${favorited ? "border-rose-200/90 dark:border-rose-900/70 bg-rose-50/20 dark:bg-rose-950/10" : isSoup ? "border-teal-200/80 dark:border-teal-900/70 bg-teal-50/25 dark:bg-teal-950/15" : "border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/40 dark:bg-zinc-950/40"} hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-900 p-3.5 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         data-recipe-json="${encodedRecipe}"
         data-recipe-source="${encodedSource}"
         role="button"
         tabindex="0"
       >
         <div class="flex items-start gap-3 min-w-0">
-          <div class="w-7 h-7 rounded-lg ${isFavoriteView ? "bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400" : "bg-orange-100/80 dark:bg-orange-950/80 text-orange-700 dark:text-orange-300"} font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
-            ${isFavoriteView ? `<i data-lucide="heart" class="w-3.5 h-3.5 fill-current"></i>` : idx + 1}
+          <div class="w-7 h-7 rounded-lg ${numberBadgeClass} font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+            ${isFavoriteView ? `<i data-lucide="heart" class="w-3.5 h-3.5 fill-current"></i>` : isSoup ? `<i data-lucide="soup" class="w-3.5 h-3.5"></i>` : idx + 1}
           </div>
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
               <h3 class="text-sm font-bold text-zinc-900 dark:text-zinc-100 group-hover:text-orange-600 dark:group-hover:text-orange-400 transition-colors">${escapeHtml(recipe.title)}</h3>
-              <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">${escapeHtml(recipe.category || "家常菜")}</span>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-medium ${categoryBadgeClass}">${escapeHtml(recipe.category || (isSoup ? "家常湯品" : "家常菜"))}</span>
             </div>
             <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">${escapeHtml(recipe.subtitle || "")}</p>
             ${favMetaHtml}
@@ -414,7 +615,7 @@ export const RecipesWidget = {
             <span class="hidden sm:inline">採買</span>
           </button>
 
-          <span class="inline-flex items-center justify-center w-8 h-8 rounded-lg text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-zinc-100 transition-colors" title="檢視詳細食譜">
+          <span class="inline-flex items-center justify-center w-7 h-8 rounded-lg text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-zinc-100 transition-colors" title="檢視詳細食譜">
             <i data-lucide="chevron-right" class="w-4 h-4"></i>
           </span>
         </div>
@@ -423,16 +624,463 @@ export const RecipesWidget = {
   },
 
   renderLatestHtml(latestBatch) {
-    if (!latestBatch || !latestBatch.recipes) {
-      return `<p class="py-8 text-center text-sm text-zinc-500">尚無推薦料理，請點擊右上角「換新一輪」。</p>`;
+    const modeOptions = [
+      { value: "balanced", label: "均衡推薦（4菜1湯）" },
+      { value: "soup", label: "暖胃湯品（5道湯）" },
+      { value: "dishes", label: "下飯家常菜（5道菜）" },
+    ];
+
+    const recipes = latestBatch?.recipes || [];
+    const soupCount = recipes.filter((r) => isSoupRecipe(r)).length;
+    const dishCount = recipes.length - soupCount;
+
+    const toolbarHtml = `
+      <div class="flex items-center justify-between gap-2.5 flex-wrap px-3 py-2 rounded-xl bg-zinc-50/90 dark:bg-zinc-950/60 border border-zinc-200/80 dark:border-zinc-800">
+        <div class="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 min-w-0">
+          <span class="px-2 py-0.5 rounded-md bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-bold text-[11px] tabular-nums shrink-0">${escapeHtml(latestBatch ? latestBatch.slot_time : recipesData.current_slot)}</span>
+          <span class="truncate">${dishCount > 0 ? `${dishCount} 道菜` : ""}${dishCount > 0 && soupCount > 0 ? " ＋ " : ""}${soupCount > 0 ? `${soupCount} 道湯` : ""}</span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <label for="select-latest-mode" class="text-[11px] font-medium text-zinc-500 hidden sm:inline">推薦類型</label>
+          <select id="select-latest-mode" class="ui-input !h-8 !w-auto !text-xs !px-2.5" aria-label="自煮推薦類型下拉選單">
+            ${modeOptions
+              .map(
+                (opt) =>
+                  `<option value="${opt.value}" ${opt.value === latestModeDraft ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+      </div>
+    `;
+
+    if (!latestBatch || !recipes.length) {
+      return `
+        <div class="space-y-3">
+          ${toolbarHtml}
+          <p class="py-8 text-center text-sm text-zinc-500">尚無推薦料理，請點擊右上角「換新一輪」。</p>
+        </div>
+      `;
     }
 
     const sourceLabel = `每2小時推薦 (${latestBatch.slot_time})`;
-    const cardsHtml = latestBatch.recipes
+    const cardsHtml = recipes
       .map((recipe, idx) => this.renderRecipeCardHtml(recipe, idx, { sourceLabel }))
       .join("");
 
-    return `<div class="space-y-2.5">${cardsHtml}</div>`;
+    return `
+      <div class="space-y-3">
+        ${toolbarHtml}
+        <div class="space-y-2.5">${cardsHtml}</div>
+      </div>
+    `;
+  },
+
+  // =========================================================================
+  // 分頁 2：每日三菜一湯 & 從我的最愛組合三菜一湯（極簡漸進式揭露排版）
+  // =========================================================================
+  renderMealSetCardHtml(mealSet, options = {}) {
+    if (!mealSet || !mealSet.dishes || !mealSet.dishes.length) {
+      return `
+        <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-6 text-center text-xs text-zinc-500">
+          尚無三菜一湯套餐資料，請點擊重新生成。
+        </div>
+      `;
+    }
+
+    const { showFromFavTags = false, compactFavoriteCard = false, savedAt = "" } = options;
+    const isFav = this.isMealSetFavorited(mealSet);
+    const encodedSet = encodeURIComponent(JSON.stringify(mealSet));
+    const sourceLabel = mealSet.source_mode === "from_favorites" ? "從我的最愛組合" : "每日三菜一湯";
+    const encodedSource = encodeURIComponent(sourceLabel);
+
+    if (compactFavoriteCard) {
+      const dishPillsHtml = (mealSet.dishes || [])
+        .map(
+          (d) => `
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${roleBadgeStyle(d.role)}">
+            <span class="opacity-75">${escapeHtml(d.role || "菜")}</span>
+            <span>${escapeHtml(d.title)}</span>
+          </span>
+        `
+        )
+        .join("");
+
+      return `
+        <div
+          class="group rounded-xl border border-teal-200/90 dark:border-teal-900/70 bg-teal-50/30 dark:bg-teal-950/20 hover:bg-white dark:hover:bg-zinc-900 p-3.5 transition-all cursor-pointer space-y-2.5"
+          data-open-meal-set="${encodedSet}"
+          data-meal-set-source="${encodedSource}"
+          role="button"
+          tabindex="0"
+        >
+          <div class="flex items-start justify-between gap-2.5">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-600 text-white">三菜一湯</span>
+                <h3 class="text-sm font-bold text-zinc-900 dark:text-zinc-100 group-hover:text-teal-700 dark:group-hover:text-teal-300 transition-colors">${escapeHtml(mealSet.title)}</h3>
+              </div>
+              <div class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 flex items-center gap-2 flex-wrap">
+                <span>⏱ 約 ${escapeHtml(mealSet.total_time_min || 35)} 分</span>
+                <span>•</span>
+                <span>${escapeHtml(mealSet.servings || "2-3 人份")}</span>
+                ${savedAt ? `<span>•</span><span class="text-rose-600 dark:text-rose-400">永久收藏於 ${escapeHtml(formatDateTimeShort(savedAt))}</span>` : ""}
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-xs font-semibold cursor-pointer"
+                data-toggle-fav-meal-set="${encodedSet}"
+                data-meal-set-source="${encodedSource}"
+                title="移除收藏套餐"
+              >
+                <i data-lucide="heart" class="w-3 h-3 fill-current"></i>
+                <span>移除</span>
+              </button>
+              <span class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-zinc-400 group-hover:text-teal-600">
+                <i data-lucide="chevron-right" class="w-4 h-4"></i>
+              </span>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-1.5">${dishPillsHtml}</div>
+        </div>
+      `;
+    }
+
+    const dishesGridHtml = (mealSet.dishes || [])
+      .map((dish) => {
+        const dishFav = this.isFavorited(dish);
+        const encDish = encodeURIComponent(JSON.stringify(dish));
+        const originBadge = showFromFavTags
+          ? dish.from_favorite
+            ? `<span class="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-300">我的最愛</span>`
+            : `<span class="px-1.5 py-0.2 rounded text-[10px] font-medium bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">搭配補齊</span>`
+          : "";
+
+        return `
+          <div
+            class="group rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/90 hover:border-teal-300 dark:hover:border-teal-700 p-3 transition-all cursor-pointer flex flex-col justify-between gap-2"
+            data-recipe-json="${encDish}"
+            data-recipe-source="${encodeURIComponent(`三菜一湯 (${mealSet.title})`)}"
+            role="button"
+            tabindex="0"
+          >
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-1.5">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="px-2 py-0.5 rounded-md border text-[10px] font-bold ${roleBadgeStyle(dish.role)}">${escapeHtml(dish.role || "家常")}</span>
+                  ${originBadge}
+                </div>
+                <button
+                  type="button"
+                  class="p-1 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/60 ${dishFav ? "text-rose-500" : "text-zinc-400 hover:text-rose-500"} cursor-pointer"
+                  data-toggle-fav-recipe="${encDish}"
+                  data-fav-source="${encodeURIComponent("三菜一湯單道")}"
+                  title="${dishFav ? "已收藏單道（點擊取消）" : "收藏此單道食譜"}"
+                >
+                  <i data-lucide="heart" class="w-3.5 h-3.5 ${dishFav ? "fill-current" : ""}"></i>
+                </button>
+              </div>
+              <h4 class="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100 group-hover:text-teal-700 dark:group-hover:text-teal-300 leading-snug line-clamp-1">${escapeHtml(dish.title)}</h4>
+              <p class="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">${escapeHtml(dish.subtitle || "")}</p>
+            </div>
+            <div class="flex items-center justify-between text-[11px] text-zinc-400 pt-1 border-t border-zinc-100 dark:border-zinc-800/80">
+              <span class="tabular-nums">⏱ ${escapeHtml(dish.prep_time_min || 15)} 分</span>
+              <span class="text-teal-600 dark:text-teal-400 font-medium group-hover:underline">單道食譜 →</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const prepSteps = mealSet.prep_order || [];
+    const prepPreviewHtml = prepSteps
+      .map(
+        (st, i) => `
+        <div class="flex items-start gap-2.5 text-xs">
+          <span class="w-5 h-5 rounded-full bg-teal-600 dark:bg-teal-500 text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">${escapeHtml(st.step || i + 1)}</span>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="font-semibold text-zinc-800 dark:text-zinc-100">${escapeHtml(st.phase)}</span>
+              ${st.time_range ? `<span class="text-[10px] px-1.5 py-0.2 rounded bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 tabular-nums">${escapeHtml(st.time_range)}</span>` : ""}
+            </div>
+            <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-2">${escapeHtml(st.detail)}</p>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+
+    return `
+      <div class="rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/40 p-4 space-y-4">
+        <!-- 套餐摘要標頭 -->
+        <div class="flex items-start justify-between gap-3 flex-wrap">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300">${escapeHtml(mealSet.theme || "每日三菜一湯")}</span>
+              <span class="text-[11px] text-zinc-500 tabular-nums">⏱ 平行實作約 ${escapeHtml(mealSet.total_time_min || 35)} 分</span>
+              <span class="text-[11px] text-zinc-500">• ${escapeHtml(mealSet.servings || "2-3 人份")}</span>
+            </div>
+            <h3 class="text-sm sm:text-base font-bold text-zinc-900 dark:text-zinc-50 mt-1.5 leading-snug">${escapeHtml(mealSet.title)}</h3>
+            <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">${escapeHtml(mealSet.subtitle || "")}</p>
+          </div>
+
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer shrink-0 ${
+              isFav
+                ? "border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400"
+                : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:border-rose-300 hover:text-rose-600"
+            }"
+            data-toggle-fav-meal-set="${encodedSet}"
+            data-meal-set-source="${encodedSource}"
+            title="永久收藏整套三菜一湯至我的最愛"
+          >
+            <i data-lucide="heart" class="w-3.5 h-3.5 ${isFav ? "fill-current" : ""}"></i>
+            <span>${isFav ? "已收藏整套" : "收藏整套"}</span>
+          </button>
+        </div>
+
+        <!-- 2x2 四道菜單卡片 -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          ${dishesGridHtml}
+        </div>
+
+        <!-- 精簡備菜與開火動線預覽 -->
+        <div class="rounded-xl border border-teal-200/70 dark:border-teal-900/60 bg-white/90 dark:bg-zinc-900/70 p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 text-xs font-bold text-teal-800 dark:text-teal-300">
+              <i data-lucide="list-ordered" class="w-3.5 h-3.5"></i>
+              <span>備菜與平行開火順序</span>
+            </div>
+            <span class="text-[11px] text-zinc-400">共 ${prepSteps.length} 階段</span>
+          </div>
+          <div class="space-y-2">${prepPreviewHtml}</div>
+        </div>
+
+        <!-- 底部操作列 -->
+        <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
+          <button
+            type="button"
+            class="ui-btn-primary flex-1 sm:flex-none"
+            data-open-meal-set="${encodedSet}"
+            data-meal-set-source="${encodedSource}"
+          >
+            <i data-lucide="book-open" class="w-4 h-4"></i>
+            <span>檢視整體食譜・備菜與採買</span>
+          </button>
+          <button
+            type="button"
+            class="ui-btn-secondary flex-1 sm:flex-none"
+            data-quick-import-meal-set="${encodedSet}"
+            title="將整套三菜一湯的整合食材一鍵加入採買清單"
+          >
+            <i data-lucide="shopping-cart" class="w-3.5 h-3.5"></i>
+            <span>一鍵匯入全部食材</span>
+          </button>
+        </div>
+      </div>
+    `;
+  },
+
+  renderMealSetTabHtml() {
+    const dailySet = recipesData.daily_meal_set;
+    const favorites = recipesData.favorites || [];
+    const customSets = recipesData.custom_meal_sets || [];
+
+    const subSwitchHtml = `
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div class="inline-flex p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 gap-1">
+          <button type="button" class="px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            mealSetSubTab === "daily"
+              ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 shadow-sm"
+              : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+          }" data-mealset-sub="daily">
+            每日三菜一湯
+          </button>
+          <button type="button" class="px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+            mealSetSubTab === "from_favorites"
+              ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 shadow-sm"
+              : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+          }" data-mealset-sub="from_favorites">
+            <i data-lucide="heart" class="w-3 h-3 text-rose-500"></i>
+            <span>從我的最愛組合</span>
+          </button>
+        </div>
+
+        <div class="flex items-center gap-1.5 text-xs">
+          <label for="select-mealset-servings" class="text-[11px] text-zinc-500">份量</label>
+          <select id="select-mealset-servings" class="ui-input !h-8 !w-auto !text-xs !px-2.5">
+            ${["2 人份", "2-3 人份", "3-4 人份"]
+              .map(
+                (s) => `<option value="${escapeHtml(s)}" ${s === mealSetServingsDraft ? "selected" : ""}>${escapeHtml(s)}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+      </div>
+    `;
+
+    if (mealSetSubTab === "daily") {
+      return `
+        <div class="space-y-3.5">
+          ${subSwitchHtml}
+          ${this.renderMealSetCardHtml(dailySet, { showFromFavTags: false })}
+        </div>
+      `;
+    }
+
+    // Sub-tab: 從我的最愛組合三菜一湯
+    const favMap = new Map(favorites.map((f) => [f.recipe_key, f]));
+    const selectedFavObjs = favBuilderSelectedKeys.map((k) => favMap.get(k)).filter(Boolean);
+    const selDishes = selectedFavObjs.filter((f) => !isSoupRecipe(f.recipe));
+    const selSoups = selectedFavObjs.filter((f) => isSoupRecipe(f.recipe));
+
+    const slotPills = [
+      { label: "菜 1", item: selDishes[0], isSoup: false },
+      { label: "菜 2", item: selDishes[1], isSoup: false },
+      { label: "菜 3", item: selDishes[2], isSoup: false },
+      { label: "湯 1", item: selSoups[0], isSoup: true },
+    ];
+
+    const slotBarHtml = `
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        ${slotPills
+          .map((sl) => {
+            if (sl.item) {
+              return `
+                <div class="rounded-lg border ${sl.isSoup ? "border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/50" : "border-rose-300 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/40"} px-2.5 py-1.5 text-xs">
+                  <div class="text-[10px] font-bold ${sl.isSoup ? "text-teal-700 dark:text-teal-300" : "text-rose-600 dark:text-rose-400"}">${sl.label} · 已選</div>
+                  <div class="font-semibold text-zinc-900 dark:text-zinc-100 truncate mt-0.5">${escapeHtml(sl.item.title)}</div>
+                </div>
+              `;
+            }
+            return `
+              <div class="rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 bg-white/60 dark:bg-zinc-900/40 px-2.5 py-1.5 text-xs">
+                <div class="text-[10px] font-semibold text-zinc-400">${sl.label}</div>
+                <div class="text-[11px] text-zinc-400 truncate mt-0.5">${favBuilderAutoFill ? "將自動補齊" : "請從下方勾選"}</div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+
+    const favPickerHtml = favorites.length
+      ? `
+        <div class="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto custom-scrollbar pr-1">
+          ${favorites
+            .map((fav) => {
+              const selected = favBuilderSelectedKeys.includes(fav.recipe_key);
+              const soup = isSoupRecipe(fav.recipe);
+              return `
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer ${
+                    selected
+                      ? soup
+                        ? "border-teal-600 bg-teal-600 text-white shadow-sm"
+                        : "border-zinc-900 dark:border-zinc-100 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 shadow-sm"
+                      : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400"
+                  }"
+                  data-toggle-fav-builder-key="${encodeURIComponent(fav.recipe_key)}"
+                >
+                  <i data-lucide="${selected ? "check-circle-2" : soup ? "soup" : "utensils"}" class="w-3.5 h-3.5 ${!selected && soup ? "text-teal-600 dark:text-teal-400" : ""}"></i>
+                  <span>${escapeHtml(fav.title)}</span>
+                  <span class="text-[10px] opacity-70">${soup ? "湯" : "菜"}</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : `
+        <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-5 text-center space-y-2">
+          <div class="text-xs font-semibold text-zinc-700 dark:text-zinc-300">目前「我的最愛」尚無單道食譜</div>
+          <p class="text-[11px] text-zinc-500">先到「最新推薦」或「食材製譜」點愛心收藏幾道喜歡的菜或湯，即可自由組合成三菜一湯！</p>
+          <button type="button" class="ui-btn-secondary !h-7 !text-xs" data-recipe-tab="latest">前往挑選料理</button>
+        </div>
+      `;
+
+    const activeCustomSet =
+      customSets.find((s) => s.set_id === selectedCustomMealSetId) || customSets[0] || null;
+
+    const historyChipsHtml =
+      customSets.length > 1
+        ? `
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="text-[11px] text-zinc-400">近期最愛組合：</span>
+            ${customSets
+              .map(
+                (s) => `
+                <div class="inline-flex items-center rounded-full border text-xs ${
+                  activeCustomSet && s.set_id === activeCustomSet.set_id
+                    ? "border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 font-semibold"
+                    : "border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
+                }">
+                  <button type="button" class="pl-2.5 pr-1.5 py-1 cursor-pointer truncate max-w-[180px]" data-select-custom-mealset="${s.set_id}">
+                    ${escapeHtml(s.title)}
+                  </button>
+                  <button type="button" class="pr-2 pl-0.5 py-1 opacity-60 hover:text-rose-600 cursor-pointer" data-delete-custom-mealset="${s.set_id}" title="移除紀錄">×</button>
+                </div>
+              `
+              )
+              .join("")}
+          </div>
+        `
+        : "";
+
+    return `
+      <div class="space-y-4">
+        ${subSwitchHtml}
+
+        <!-- 從最愛組三菜一湯選擇區 -->
+        <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/50 p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <div class="text-xs font-bold text-zinc-800 dark:text-zinc-100">挑選最愛料理組成三菜一湯（最多 3 菜 1 湯）</div>
+              <div class="text-[11px] text-zinc-500 mt-0.5">只選 1～3 道也沒關係，開啟自動補齊會幫您搭出最對味的青菜與熱湯！</div>
+            </div>
+            ${
+              favBuilderSelectedKeys.length
+                ? `<button type="button" class="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 underline cursor-pointer" id="btn-fav-builder-clear">清除選擇</button>`
+                : ""
+            }
+          </div>
+
+          ${slotBarHtml}
+          ${favPickerHtml}
+
+          ${
+            favorites.length
+              ? `
+            <div class="pt-2.5 border-t border-zinc-200/70 dark:border-zinc-800 flex items-center justify-between gap-3 flex-wrap">
+              <label class="inline-flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer select-none">
+                <input type="checkbox" id="chk-fav-auto-fill" class="rounded border-zinc-300 accent-teal-600" ${favBuilderAutoFill ? "checked" : ""} />
+                <span>不足 3 菜 1 湯時自動補齊</span>
+              </label>
+
+              <div class="flex items-center gap-2">
+                <button type="button" class="ui-btn-secondary !h-9" id="btn-fav-smart-compose" title="由系統自動從我的最愛挑選最佳組合並補齊缺項">
+                  <i data-lucide="dices" class="w-3.5 h-3.5"></i>
+                  <span>一鍵智慧配對</span>
+                </button>
+                <button type="button" class="ui-btn-primary !h-9" id="btn-fav-compose-submit">
+                  <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                  <span>製作三菜一湯</span>
+                </button>
+              </div>
+            </div>
+          `
+              : ""
+          }
+        </div>
+
+        ${historyChipsHtml}
+        ${activeCustomSet ? this.renderMealSetCardHtml(activeCustomSet, { showFromFavTags: true }) : ""}
+      </div>
+    `;
   },
 
   renderIngredientsWorkbenchHtml(userIngredients = [], customBatches = []) {
@@ -485,8 +1133,10 @@ export const RecipesWidget = {
       )
       .join("");
 
+    // 新增「家常湯品 / 暖胃燉湯」選項於料理風格下拉選單
     const prefOptions = [
       { value: "", label: "不限（家常下飯）" },
+      { value: "家常湯品 / 暖胃燉湯", label: "家常湯品 / 暖胃燉湯（純湯品）" },
       { value: "15分鐘快手", label: "15 分鐘快手" },
       { value: "清淡健康", label: "清淡健康" },
       { value: "重口味白飯殺手", label: "重口味白飯殺手" },
@@ -532,7 +1182,7 @@ export const RecipesWidget = {
           : "";
 
       resultsHtml = `
-        <div class="space-y-3 pt-2">
+        <div class="space-y-3 pt-1">
           ${historyChipsHtml}
           <div class="flex items-center justify-between gap-2 flex-wrap px-3.5 py-2.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900/70 text-xs">
             <div class="flex items-center gap-1.5 flex-wrap">
@@ -555,26 +1205,25 @@ export const RecipesWidget = {
         <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-6 text-center space-y-1.5">
           <i data-lucide="utensils-crossed" class="w-6 h-6 mx-auto text-zinc-400"></i>
           <div class="text-sm font-semibold">新增食材並點擊「依據食材製作食譜」</div>
-          <p class="text-xs text-zinc-500 dark:text-zinc-400">系統會依照您勾選的手邊食材，即時研發 3 道含精確克數與火候步驟的家常正餐食譜。</p>
+          <p class="text-xs text-zinc-500 dark:text-zinc-400">支援家常熱炒與暖胃湯品，系統將依勾選食材即時研發 3 道專屬食譜。</p>
         </div>
       `;
     }
 
     return `
       <div class="space-y-4">
-        <!-- 步驟 1：新增食材至我的食材庫 -->
         <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/50 p-4 space-y-3.5">
           <form id="add-ingredient-form" class="space-y-2">
             <label for="input-add-ingredient" class="form-label flex items-center justify-between">
               <span>新增手邊食材（可一次輸入多項，以逗號或空白分隔）</span>
-              <span class="font-normal text-zinc-400">自動永久保存於冰箱清單</span>
+              <span class="font-normal text-zinc-400">永久保存於冰箱清單</span>
             </label>
             <div class="flex gap-2">
               <input
                 type="text"
                 id="input-add-ingredient"
                 class="ui-input flex-1"
-                placeholder="例如：雞腿肉、高麗菜、板豆腐、雞蛋..."
+                placeholder="例如：排骨、白蘿蔔、昆布、雞腿肉..."
                 value="${escapeHtml(addIngredientDraft)}"
                 autocomplete="off"
               />
@@ -585,7 +1234,6 @@ export const RecipesWidget = {
             </div>
           </form>
 
-          <!-- 我的食材清單（可點選勾選/取消與刪除） -->
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <span class="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
@@ -619,7 +1267,6 @@ export const RecipesWidget = {
               : ""
           }
 
-          <!-- 步驟 2：份量 / 風格與製作食譜 CTA -->
           <div class="pt-3 border-t border-zinc-200/70 dark:border-zinc-800/80 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
             <div class="sm:col-span-3">
               <label for="select-custom-servings" class="form-label">份量</label>
@@ -657,88 +1304,144 @@ export const RecipesWidget = {
     `;
   },
 
-  renderFavoritesListHtml(favorites = [], query = "") {
+  renderFavoritesListHtml(favorites = [], favoriteMealSets = [], query = "", filterType = "all") {
     const q = String(query || "").trim().toLowerCase();
-    const filtered = q
-      ? favorites.filter((f) => {
-          const r = f.recipe || {};
-          const hay = [
-            f.title,
-            f.category,
-            f.source_label,
-            r.subtitle,
-            ...(r.tags || []),
-            ...(r.ingredients || []).map((i) => i.name),
-          ]
-            .join(" ")
-            .toLowerCase();
-          return hay.includes(q);
-        })
-      : favorites;
 
-    if (!favorites.length) {
+    const filteredSets =
+      filterType === "all" || filterType === "meal_sets"
+        ? favoriteMealSets.filter((ms) => {
+            if (!q) return true;
+            const hay = [
+              ms.title,
+              ms.subtitle,
+              ...(ms.meal_set?.dishes || []).map((d) => d.title),
+            ]
+              .join(" ")
+              .toLowerCase();
+            return hay.includes(q);
+          })
+        : [];
+
+    const filteredRecipes =
+      filterType === "meal_sets"
+        ? []
+        : favorites.filter((f) => {
+            const r = f.recipe || {};
+            const soup = isSoupRecipe(r);
+            if (filterType === "soups" && !soup) return false;
+            if (filterType === "dishes" && soup) return false;
+            if (!q) return true;
+            const hay = [
+              f.title,
+              f.category,
+              f.source_label,
+              r.subtitle,
+              ...(r.tags || []),
+              ...(r.ingredients || []).map((i) => i.name),
+            ]
+              .join(" ")
+              .toLowerCase();
+            return hay.includes(q);
+          });
+
+    if (!favorites.length && !favoriteMealSets.length) {
       return `
         <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-8 text-center space-y-1.5">
           <i data-lucide="heart" class="w-6 h-6 mx-auto text-rose-400"></i>
-          <div class="text-sm font-semibold">尚無永久收藏的食譜</div>
-          <p class="text-xs text-zinc-500 dark:text-zinc-400">點擊任何料理的「收藏」愛心按鈕，完整食譜即會永久儲存於此，不受每日 00:00 清空影響。</p>
+          <div class="text-sm font-semibold">尚無永久收藏的食譜或套餐</div>
+          <p class="text-xs text-zinc-500 dark:text-zinc-400">點擊單道料理或「三菜一湯」的愛心按鈕，即可永久儲存於此，不受每日 00:00 清空影響。</p>
         </div>
       `;
     }
 
-    if (!filtered.length) {
+    if (!filteredSets.length && !filteredRecipes.length) {
       return `
         <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-6 text-center">
-          <div class="text-sm font-semibold">找不到符合「${escapeHtml(query)}」的收藏食譜</div>
+          <div class="text-sm font-semibold">此篩選條件下找不到收藏食譜</div>
         </div>
       `;
     }
 
-    return `
-      <div class="space-y-2.5">
-        ${filtered
-          .map((fav, idx) =>
-            this.renderRecipeCardHtml(fav.recipe, idx, {
-              sourceLabel: fav.source_label,
-              isFavoriteView: true,
-              savedAt: fav.saved_at,
-              favId: fav.fav_id,
-            })
-          )
-          .join("")}
-      </div>
-    `;
+    const setsBlock = filteredSets.length
+      ? `
+        <div class="space-y-2.5">
+          ${filterType === "all" ? `<div class="text-[11px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400 px-0.5">三菜一湯套餐 (${filteredSets.length})</div>` : ""}
+          ${filteredSets
+            .map((favSet) =>
+              this.renderMealSetCardHtml(favSet.meal_set, {
+                compactFavoriteCard: true,
+                savedAt: favSet.saved_at,
+              })
+            )
+            .join("")}
+        </div>
+      `
+      : "";
+
+    const recipesBlock = filteredRecipes.length
+      ? `
+        <div class="space-y-2.5">
+          ${filterType === "all" && filteredSets.length ? `<div class="text-[11px] font-bold uppercase tracking-wider text-zinc-500 px-0.5 pt-2">單道食譜 (${filteredRecipes.length})</div>` : ""}
+          ${filteredRecipes
+            .map((fav, idx) =>
+              this.renderRecipeCardHtml(fav.recipe, idx, {
+                sourceLabel: fav.source_label,
+                isFavoriteView: true,
+                savedAt: fav.saved_at,
+                favId: fav.fav_id,
+              })
+            )
+            .join("")}
+        </div>
+      `
+      : "";
+
+    return `<div class="space-y-4">${setsBlock}${recipesBlock}</div>`;
   },
 
-  renderFavoritesHtml(favorites = []) {
+  renderFavoritesHtml(favorites = [], favoriteMealSets = []) {
+    const filterOptions = [
+      { value: "all", label: `全部收藏 (${favorites.length + favoriteMealSets.length})` },
+      { value: "meal_sets", label: `三菜一湯套餐 (${favoriteMealSets.length})` },
+      { value: "dishes", label: `家常菜 (${favorites.filter((f) => !isSoupRecipe(f.recipe)).length})` },
+      { value: "soups", label: `湯品料理 (${favorites.filter((f) => isSoupRecipe(f.recipe)).length})` },
+    ];
+
     return `
       <div class="space-y-3">
-        <div class="rounded-xl border border-rose-200/80 dark:border-rose-900/70 bg-rose-50/60 dark:bg-rose-950/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div class="flex items-start gap-2.5">
-            <i data-lucide="bookmark-check" class="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5"></i>
-            <div>
-              <div class="text-xs font-bold text-rose-900 dark:text-rose-200">永久保存食譜庫（共 ${favorites.length} 道）</div>
-              <div class="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5">儲存後永久保留完整食材、步驟與火候撇步，不隨隔日歷史紀錄重置。</div>
+        <div class="rounded-xl border border-rose-200/80 dark:border-rose-900/70 bg-rose-50/50 dark:bg-rose-950/20 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="flex items-center gap-2 min-w-0">
+            <i data-lucide="bookmark-check" class="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0"></i>
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-rose-900 dark:text-rose-200 truncate">永久保存食譜庫（單道 ${favorites.length} · 套餐 ${favoriteMealSets.length}）</div>
+              <div class="text-[11px] text-rose-700/80 dark:text-rose-300/80">可從收藏自由組合成三菜一湯</div>
             </div>
           </div>
-          ${
-            favorites.length > 0
-              ? `
-              <div class="sm:w-56 shrink-0">
-                <input
-                  type="search"
-                  id="input-fav-search"
-                  class="ui-input !h-8 !text-xs"
-                  placeholder="搜尋收藏菜名或食材..."
-                  value="${escapeHtml(favoriteSearchQuery)}"
-                />
-              </div>
-            `
-              : ""
-          }
+
+          <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+            <select id="select-fav-filter" class="ui-input !h-8 !w-auto !text-xs !px-2.5" aria-label="篩選收藏分類">
+              ${filterOptions
+                .map(
+                  (opt) =>
+                    `<option value="${opt.value}" ${opt.value === favoriteFilterType ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
+                )
+                .join("")}
+            </select>
+            ${
+              favorites.length + favoriteMealSets.length > 0
+                ? `<input
+                    type="search"
+                    id="input-fav-search"
+                    class="ui-input !h-8 !w-40 !text-xs"
+                    placeholder="搜尋菜名或食材..."
+                    value="${escapeHtml(favoriteSearchQuery)}"
+                  />`
+                : ""
+            }
+          </div>
         </div>
         <div id="favorites-list-container">
-          ${this.renderFavoritesListHtml(favorites, favoriteSearchQuery)}
+          ${this.renderFavoritesListHtml(favorites, favoriteMealSets, favoriteSearchQuery, favoriteFilterType)}
         </div>
       </div>
     `;
@@ -760,18 +1463,21 @@ export const RecipesWidget = {
         const chipsHtml = (batch.recipes || [])
           .map((r, rIdx) => {
             const favorited = this.isFavorited(r);
+            const soup = isSoupRecipe(r);
             const encodedRecipe = encodeURIComponent(JSON.stringify(r));
             const encodedSource = encodeURIComponent(sourceLabel);
             return `
               <div
-                class="rounded-xl border ${favorited ? "border-rose-200 dark:border-rose-900 bg-rose-50/40 dark:bg-rose-950/20" : "border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/60"} hover:border-zinc-400 dark:hover:border-zinc-600 p-3 cursor-pointer transition-all flex flex-col justify-between gap-1.5"
+                class="rounded-xl border ${favorited ? "border-rose-200 dark:border-rose-900 bg-rose-50/40 dark:bg-rose-950/20" : soup ? "border-teal-200/80 dark:border-teal-900 bg-teal-50/30 dark:bg-teal-950/20" : "border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/60"} hover:border-zinc-400 dark:hover:border-zinc-600 p-3 cursor-pointer transition-all flex flex-col justify-between gap-1.5"
                 data-recipe-json="${encodedRecipe}"
                 data-recipe-source="${encodedSource}"
                 role="button"
                 tabindex="0"
               >
                 <div class="flex items-start justify-between gap-2">
-                  <div class="text-xs font-bold text-zinc-900 dark:text-zinc-100 leading-snug">${rIdx + 1}. ${escapeHtml(r.title)}</div>
+                  <div class="text-xs font-bold text-zinc-900 dark:text-zinc-100 leading-snug">
+                    ${soup ? `<span class="text-teal-600 dark:text-teal-400">[湯]</span> ` : `${rIdx + 1}. `}${escapeHtml(r.title)}
+                  </div>
                   <button
                     type="button"
                     class="shrink-0 p-1 rounded-md hover:bg-rose-100 dark:hover:bg-rose-950 ${favorited ? "text-rose-500" : "text-zinc-400"}"
@@ -858,6 +1564,40 @@ export const RecipesWidget = {
         this.openRecipeModal(recipe, sourceLabel);
       });
     });
+
+    scopeEl.querySelectorAll("[data-toggle-fav-meal-set]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const raw = btn.getAttribute("data-toggle-fav-meal-set");
+        const src = btn.getAttribute("data-meal-set-source");
+        if (!raw) return;
+        const ms = JSON.parse(decodeURIComponent(raw));
+        const sourceLabel = src ? decodeURIComponent(src) : "三菜一湯套餐";
+        await this.toggleFavoriteMealSet(ms, sourceLabel);
+      });
+    });
+
+    scopeEl.querySelectorAll("[data-open-meal-set]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const raw = el.getAttribute("data-open-meal-set");
+        const src = el.getAttribute("data-meal-set-source");
+        if (!raw) return;
+        const ms = JSON.parse(decodeURIComponent(raw));
+        const sourceLabel = src ? decodeURIComponent(src) : "三菜一湯套餐";
+        this.openMealSetModal(ms, sourceLabel);
+      });
+    });
+
+    scopeEl.querySelectorAll("[data-quick-import-meal-set]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const raw = btn.getAttribute("data-quick-import-meal-set");
+        if (!raw) return;
+        const ms = JSON.parse(decodeURIComponent(raw));
+        await this.importMealSetToShoppingList(ms, "");
+      });
+    });
   },
 
   bindEvents() {
@@ -868,15 +1608,142 @@ export const RecipesWidget = {
       });
     });
 
+    // 最新推薦：類型下拉選單切換即時換新一輪
+    const latestModeSelect = currentContainer.querySelector("#select-latest-mode");
+    if (latestModeSelect) {
+      latestModeSelect.addEventListener("change", async () => {
+        latestModeDraft = latestModeSelect.value;
+        const genBtn = currentContainer.querySelector("#btn-generate-recipes");
+        if (genBtn) {
+          genBtn.disabled = true;
+          genBtn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>生成中</span>`;
+          refreshIcons();
+        }
+        await this.triggerNewBatch(latestModeDraft);
+      });
+    }
+
     const genBtn = currentContainer.querySelector("#btn-generate-recipes");
     if (genBtn) {
       genBtn.addEventListener("click", async () => {
         genBtn.disabled = true;
         genBtn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>生成中</span>`;
         refreshIcons();
-        await this.triggerNewBatch();
+        await this.triggerNewBatch(latestModeDraft);
       });
     }
+
+    // 三菜一湯：子分頁切換 & 份量 & 換一套
+    currentContainer.querySelectorAll("[data-mealset-sub]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        mealSetSubTab = btn.getAttribute("data-mealset-sub");
+        this.render();
+      });
+    });
+
+    const msServSelect = currentContainer.querySelector("#select-mealset-servings");
+    if (msServSelect) {
+      msServSelect.addEventListener("change", () => {
+        mealSetServingsDraft = msServSelect.value;
+      });
+    }
+
+    const regenMsBtn = currentContainer.querySelector("#btn-header-regen-mealset");
+    if (regenMsBtn) {
+      regenMsBtn.addEventListener("click", async () => {
+        regenMsBtn.disabled = true;
+        regenMsBtn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>規劃中</span>`;
+        refreshIcons();
+        await this.regenerateDailyMealSet();
+      });
+    }
+
+    const jumpFavComposerBtn = currentContainer.querySelector("#btn-jump-fav-composer");
+    if (jumpFavComposerBtn) {
+      jumpFavComposerBtn.addEventListener("click", () => {
+        activeTab = "mealset";
+        mealSetSubTab = "from_favorites";
+        this.render();
+      });
+    }
+
+    // 從我的最愛組合三菜一湯：勾選最愛料理
+    currentContainer.querySelectorAll("[data-toggle-fav-builder-key]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = decodeURIComponent(btn.getAttribute("data-toggle-fav-builder-key"));
+        const idx = favBuilderSelectedKeys.indexOf(key);
+        if (idx >= 0) {
+          favBuilderSelectedKeys.splice(idx, 1);
+          this.render();
+          return;
+        }
+        const favMap = new Map((recipesData?.favorites || []).map((f) => [f.recipe_key, f]));
+        const target = favMap.get(key);
+        if (!target) return;
+        const targetIsSoup = isSoupRecipe(target.recipe);
+        const curObjs = favBuilderSelectedKeys.map((k) => favMap.get(k)).filter(Boolean);
+        const curDishCount = curObjs.filter((f) => !isSoupRecipe(f.recipe)).length;
+        const curSoupCount = curObjs.filter((f) => isSoupRecipe(f.recipe)).length;
+
+        if (targetIsSoup && curSoupCount >= 1) {
+          showToast("三菜一湯最多選擇 1 道湯品，請先取消原本選中的湯");
+          return;
+        }
+        if (!targetIsSoup && curDishCount >= 3) {
+          showToast("三菜一湯最多選擇 3 道菜，請先取消其中一道再換選");
+          return;
+        }
+        favBuilderSelectedKeys.push(key);
+        this.render();
+      });
+    });
+
+    currentContainer.querySelector("#btn-fav-builder-clear")?.addEventListener("click", () => {
+      favBuilderSelectedKeys = [];
+      this.render();
+    });
+
+    const autoFillChk = currentContainer.querySelector("#chk-fav-auto-fill");
+    if (autoFillChk) {
+      autoFillChk.addEventListener("change", () => {
+        favBuilderAutoFill = autoFillChk.checked;
+        this.render();
+      });
+    }
+
+    const runFavCompose = async (btnEl, smartAutoPick) => {
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>規劃套餐中...</span>`;
+        refreshIcons();
+      }
+      const ok = await this.buildMealSetFromFavorites(smartAutoPick);
+      if (!ok) this.render();
+    };
+
+    currentContainer.querySelector("#btn-fav-compose-submit")?.addEventListener("click", (e) => {
+      runFavCompose(e.currentTarget, false);
+    });
+    currentContainer.querySelector("#btn-fav-smart-compose")?.addEventListener("click", (e) => {
+      runFavCompose(e.currentTarget, true);
+    });
+    currentContainer.querySelector("#btn-header-smart-fav-set")?.addEventListener("click", (e) => {
+      runFavCompose(e.currentTarget, true);
+    });
+
+    currentContainer.querySelectorAll("[data-select-custom-mealset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedCustomMealSetId = parseInt(btn.getAttribute("data-select-custom-mealset"), 10);
+        this.render();
+      });
+    });
+    currentContainer.querySelectorAll("[data-delete-custom-mealset]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = parseInt(btn.getAttribute("data-delete-custom-mealset"), 10);
+        await this.deleteCustomMealSet(id);
+      });
+    });
 
     const clearBtn = currentContainer.querySelector("#btn-clear-old-history");
     if (clearBtn) {
@@ -909,7 +1776,6 @@ export const RecipesWidget = {
       });
     }
 
-    // 快速加入食材
     currentContainer.querySelectorAll("[data-quick-add-ing]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const ing = btn.getAttribute("data-quick-add-ing");
@@ -917,7 +1783,6 @@ export const RecipesWidget = {
       });
     });
 
-    // 勾選 / 刪除食材
     currentContainer.querySelectorAll("[data-toggle-user-ing]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = parseInt(btn.getAttribute("data-toggle-user-ing"), 10);
@@ -936,13 +1801,11 @@ export const RecipesWidget = {
     currentContainer.querySelector("#btn-ing-deselect-all")?.addEventListener("click", () => this.selectAllUserIngredients(false));
     currentContainer.querySelector("#btn-ing-clear-all")?.addEventListener("click", () => this.clearUserIngredients());
 
-    // 份量與偏好
     const servSelect = currentContainer.querySelector("#select-custom-servings");
     const prefSelect = currentContainer.querySelector("#select-custom-preference");
     if (servSelect) servSelect.addEventListener("change", () => (servingsDraft = servSelect.value));
     if (prefSelect) prefSelect.addEventListener("change", () => (preferenceDraft = prefSelect.value));
 
-    // 依據食材製作食譜
     const genFromPantryBtn = currentContainer.querySelector("#btn-generate-from-pantry");
     if (genFromPantryBtn) {
       genFromPantryBtn.addEventListener("click", async () => {
@@ -969,7 +1832,6 @@ export const RecipesWidget = {
       });
     }
 
-    // 切換 / 刪除食材製作紀錄
     currentContainer.querySelectorAll("[data-select-custom-batch]").forEach((btn) => {
       btn.addEventListener("click", () => {
         selectedCustomBatchId = parseInt(btn.getAttribute("data-select-custom-batch"), 10);
@@ -984,20 +1846,34 @@ export const RecipesWidget = {
       });
     });
 
-    // 我的最愛即時搜尋
+    // 我的最愛：分類下拉篩選與即時搜尋
+    const refreshFavList = () => {
+      const listContainer = currentContainer.querySelector("#favorites-list-container");
+      if (listContainer) {
+        listContainer.innerHTML = this.renderFavoritesListHtml(
+          recipesData.favorites || [],
+          recipesData.favorite_meal_sets || [],
+          favoriteSearchQuery,
+          favoriteFilterType
+        );
+        this.bindRecipeListEvents(listContainer);
+        refreshIcons();
+      }
+    };
+
+    const favFilterSel = currentContainer.querySelector("#select-fav-filter");
+    if (favFilterSel) {
+      favFilterSel.addEventListener("change", () => {
+        favoriteFilterType = favFilterSel.value;
+        refreshFavList();
+      });
+    }
+
     const favSearchInput = currentContainer.querySelector("#input-fav-search");
     if (favSearchInput) {
       favSearchInput.addEventListener("input", () => {
         favoriteSearchQuery = favSearchInput.value;
-        const listContainer = currentContainer.querySelector("#favorites-list-container");
-        if (listContainer) {
-          listContainer.innerHTML = this.renderFavoritesListHtml(
-            recipesData.favorites || [],
-            favoriteSearchQuery
-          );
-          this.bindRecipeListEvents(listContainer);
-          refreshIcons();
-        }
+        refreshFavList();
       });
     }
 
@@ -1005,7 +1881,6 @@ export const RecipesWidget = {
   },
 
   async importRecipeToShoppingList(recipe, includeSeasonings = false, customLocation = "") {
-    // 採買地點不預設為全聯：未填時保持空字串
     const loc = String(customLocation || "").trim();
     const res = await fetch("/api/modules/shopping/import-recipe", {
       method: "POST",
@@ -1024,6 +1899,40 @@ export const RecipesWidget = {
       await widgetRegistry.refreshWidget("shopping");
       const locNote = loc ? ` (@ ${loc})` : "";
       showToast(`已將「${recipe.title}」共 ${json.imported.imported_count} 項食材匯入採買清單${locNote}`);
+    }
+  },
+
+  async importMealSetToShoppingList(mealSet, customLocation = "") {
+    const loc = String(customLocation || "").trim();
+    const flatIngredients = [];
+    for (const grp of mealSet?.consolidated_ingredients || []) {
+      for (const it of grp.items || []) {
+        flatIngredients.push({ name: it.name, amount: it.amount });
+      }
+    }
+    if (!flatIngredients.length) {
+      for (const d of mealSet?.dishes || []) {
+        for (const it of d.ingredients || []) {
+          flatIngredients.push({ name: it.name, amount: it.amount });
+        }
+      }
+    }
+    const res = await fetch("/api/modules/shopping/import-recipe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recipe_title: `三菜一湯：${mealSet.title}`,
+        ingredients: flatIngredients,
+        include_seasonings: false,
+        location: loc,
+        urgency: "urgent",
+      }),
+    });
+    const json = await res.json();
+    if (json.ok) {
+      await widgetRegistry.refreshWidget("shopping");
+      const locNote = loc ? ` (@ ${loc})` : "";
+      showToast(`已將三菜一湯共 ${json.imported.imported_count} 項統合食材匯入採買清單${locNote}`);
     }
   },
 
@@ -1059,6 +1968,17 @@ export const RecipesWidget = {
     refreshIcons();
   },
 
+  syncMealSetModalFavButton() {
+    const favBtn = document.getElementById("btn-meal-set-modal-fav");
+    if (!favBtn || !currentModalMealSet) return;
+    const favorited = this.isMealSetFavorited(currentModalMealSet);
+    favBtn.className = favorited
+      ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-xs font-semibold transition-all cursor-pointer"
+      : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 text-xs font-semibold transition-all hover:border-rose-300 hover:text-rose-600 cursor-pointer";
+    favBtn.innerHTML = `<i data-lucide="heart" class="w-3.5 h-3.5 ${favorited ? "fill-current" : ""}"></i><span>${favorited ? "已永久收藏整套" : "收藏整套"}</span>`;
+    refreshIcons();
+  },
+
   initModalHandlers() {
     if (modalHandlersBound) return;
     modalHandlersBound = true;
@@ -1080,6 +2000,369 @@ export const RecipesWidget = {
         await this.toggleFavorite(currentModalRecipe, currentModalSourceLabel);
       });
     }
+
+    // 三菜一湯完整檢視 Modal
+    const msModal = document.getElementById("meal-set-modal");
+    const msCloseBtn = document.getElementById("btn-close-meal-set-modal");
+    const msFavBtn = document.getElementById("btn-meal-set-modal-fav");
+
+    if (msCloseBtn && msModal) {
+      msCloseBtn.addEventListener("click", () => msModal.classList.add("hidden"));
+      msModal.addEventListener("click", (e) => {
+        if (e.target === msModal) msModal.classList.add("hidden");
+      });
+    }
+
+    if (msFavBtn) {
+      msFavBtn.addEventListener("click", async () => {
+        if (!currentModalMealSet) return;
+        await this.toggleFavoriteMealSet(currentModalMealSet, currentModalMealSetSource);
+      });
+    }
+  },
+
+  openMealSetModal(mealSet, sourceLabel = "三菜一湯套餐") {
+    const modal = document.getElementById("meal-set-modal");
+    if (!modal || !mealSet) return;
+
+    currentModalMealSet = mealSet;
+    currentModalMealSetSource = sourceLabel || "三菜一湯套餐";
+    mealSetModalTab = "prep";
+    mealSetModalDishIdx = 0;
+
+    document.getElementById("meal-set-modal-theme").textContent = mealSet.theme || "每日三菜一湯";
+    document.getElementById("meal-set-modal-meta").textContent =
+      `平行總耗時約 ${mealSet.total_time_min || 35} 分鐘 • ${mealSet.servings || "2-3 人份"} • ${mealSet.total_calories_per_serving || "560 kcal"}`;
+    document.getElementById("meal-set-modal-title").textContent = mealSet.title || "三菜一湯套餐";
+    document.getElementById("meal-set-modal-subtitle").textContent = mealSet.subtitle || "";
+    this.syncMealSetModalFavButton();
+    this.renderMealSetModalBody();
+
+    modal.classList.remove("hidden");
+    refreshIcons();
+  },
+
+  renderMealSetModalBody() {
+    const body = document.getElementById("meal-set-modal-body");
+    const ms = currentModalMealSet;
+    if (!body || !ms) return;
+
+    const dishes = ms.dishes || [];
+    const prepSteps = ms.prep_order || [];
+    const consolidated = ms.consolidated_ingredients || [];
+
+    const tabsHtml = `
+      <div class="seg-tabs w-full sm:w-auto">
+        <button type="button" class="seg-tab !text-xs ${mealSetModalTab === "prep" ? "active" : ""}" data-ms-modal-tab="prep">
+          <i data-lucide="list-ordered" class="w-3.5 h-3.5"></i>
+          <span>備菜與開火順序</span>
+        </button>
+        <button type="button" class="seg-tab !text-xs ${mealSetModalTab === "dishes" ? "active" : ""}" data-ms-modal-tab="dishes">
+          <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
+          <span>四道完整食譜 (${dishes.length})</span>
+        </button>
+        <button type="button" class="seg-tab !text-xs ${mealSetModalTab === "shopping" ? "active" : ""}" data-ms-modal-tab="shopping">
+          <i data-lucide="shopping-basket" class="w-3.5 h-3.5"></i>
+          <span>統一備料與採買</span>
+        </button>
+      </div>
+    `;
+
+    let innerHtml = "";
+
+    if (mealSetModalTab === "prep") {
+      // 四道概覽膠囊條
+      const overviewRow = `
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          ${dishes
+            .map(
+              (d, i) => `
+            <button type="button" class="text-left rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 hover:border-teal-400 p-2.5 transition-all cursor-pointer" data-jump-ms-dish="${i}">
+              <div class="flex items-center justify-between gap-1">
+                <span class="px-1.5 py-0.2 rounded border text-[10px] font-bold ${roleBadgeStyle(d.role)}">${escapeHtml(d.role || "菜")}</span>
+                <span class="text-[10px] text-zinc-400 tabular-nums">${escapeHtml(d.prep_time_min || 15)} 分</span>
+              </div>
+              <div class="text-xs font-bold text-zinc-900 dark:text-zinc-100 mt-1.5 truncate">${escapeHtml(d.title)}</div>
+            </button>
+          `
+            )
+            .join("")}
+        </div>
+      `;
+
+      const timelineCards = prepSteps
+        .map(
+          (st, i) => `
+          <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-950/50 p-4 flex items-start gap-3.5">
+            <div class="w-7 h-7 rounded-full bg-teal-600 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">${escapeHtml(st.step || i + 1)}</div>
+            <div class="min-w-0 flex-1 space-y-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <h4 class="text-sm font-bold text-zinc-900 dark:text-zinc-50">${escapeHtml(st.phase)}</h4>
+                ${st.time_range ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800 tabular-nums">${escapeHtml(st.time_range)}</span>` : ""}
+              </div>
+              ${
+                st.target_dishes && st.target_dishes.length
+                  ? `<div class="flex items-center gap-1.5 flex-wrap">
+                      ${st.target_dishes.map((t) => `<span class="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-[11px] text-zinc-600 dark:text-zinc-300">${escapeHtml(t)}</span>`).join("")}
+                     </div>`
+                  : ""
+              }
+              <p class="text-xs sm:text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">${escapeHtml(st.detail)}</p>
+              ${
+                st.tip
+                  ? `<div class="text-xs text-amber-800 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/60 rounded-lg px-3 py-1.5">
+                       💡 ${escapeHtml(st.tip)}
+                     </div>`
+                  : ""
+              }
+            </div>
+          </div>
+        `
+        )
+        .join("");
+
+      innerHtml = `
+        <div class="space-y-4">
+          ${overviewRow}
+          <div class="space-y-2.5">${timelineCards}</div>
+          ${
+            ms.chef_coordination_tips
+              ? `
+                <div class="rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/80 dark:border-teal-900 p-4 text-xs leading-relaxed text-teal-900 dark:text-teal-200">
+                  <div class="font-bold mb-1 flex items-center gap-1.5">
+                    <i data-lucide="flame" class="w-3.5 h-3.5"></i>
+                    <span>整桌動線與少洗鍋總建議</span>
+                  </div>
+                  ${escapeHtml(ms.chef_coordination_tips)}
+                </div>
+              `
+              : ""
+          }
+        </div>
+      `;
+    } else if (mealSetModalTab === "dishes") {
+      const selectorBar = `
+        <div class="flex items-center gap-1.5 flex-wrap">
+          ${dishes
+            .map(
+              (d, idx) => `
+            <button type="button" class="px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+              mealSetModalDishIdx === idx
+                ? "border-zinc-900 dark:border-zinc-100 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900"
+                : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400"
+            }" data-ms-dish-idx="${idx}">
+              ${escapeHtml(d.role || "菜")} · ${escapeHtml(d.title)}
+            </button>
+          `
+            )
+            .join("")}
+          <button type="button" class="px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+            mealSetModalDishIdx === -1
+              ? "border-teal-600 bg-teal-600 text-white"
+              : "border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400"
+          }" data-ms-dish-idx="-1">
+            全部展開
+          </button>
+        </div>
+      `;
+
+      const targetDishes = mealSetModalDishIdx === -1 ? dishes : dishes[mealSetModalDishIdx] ? [dishes[mealSetModalDishIdx]] : [];
+      const dishDetailsHtml = targetDishes
+        .map((d) => {
+          const fav = this.isFavorited(d);
+          const encDish = encodeURIComponent(JSON.stringify(d));
+          return `
+            <div class="rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/40 dark:bg-zinc-950/40 p-4 space-y-4">
+              <div class="flex items-start justify-between gap-3 flex-wrap">
+                <div>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-2 py-0.5 rounded-md border text-[11px] font-bold ${roleBadgeStyle(d.role)}">${escapeHtml(d.role || "家常")}</span>
+                    <span class="text-xs text-zinc-500 tabular-nums">⏱ ${escapeHtml(d.prep_time_min || 15)} 分 • ${escapeHtml(d.servings || ms.servings || "2-3 人份")}</span>
+                  </div>
+                  <h4 class="text-base font-bold text-zinc-900 dark:text-zinc-50 mt-1">${escapeHtml(d.title)}</h4>
+                  <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">${escapeHtml(d.subtitle || "")}</p>
+                </div>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                    fav
+                      ? "border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400"
+                      : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+                  }"
+                  data-toggle-fav-recipe="${encDish}"
+                  data-fav-source="${encodeURIComponent(`三菜一湯 (${ms.title})`)}"
+                >
+                  <i data-lucide="heart" class="w-3.5 h-3.5 ${fav ? "fill-current" : ""}"></i>
+                  <span>${fav ? "已收藏單道" : "收藏此道"}</span>
+                </button>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3.5">
+                  <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-500 mb-2">食材</div>
+                  ${(d.ingredients || [])
+                    .map(
+                      (i) => `
+                    <div class="flex items-center justify-between gap-2 py-1.5 border-b border-dashed border-zinc-200 dark:border-zinc-800 last:border-b-0 text-xs">
+                      <span class="text-zinc-700 dark:text-zinc-300">${escapeHtml(i.name)}</span>
+                      <span class="font-semibold text-zinc-900 dark:text-zinc-100 shrink-0">${escapeHtml(i.amount)}</span>
+                    </div>
+                  `
+                    )
+                    .join("")}
+                </div>
+                <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3.5">
+                  <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-500 mb-2">調味料</div>
+                  ${(d.seasonings || [])
+                    .map(
+                      (s) => `
+                    <div class="flex items-center justify-between gap-2 py-1.5 border-b border-dashed border-zinc-200 dark:border-zinc-800 last:border-b-0 text-xs">
+                      <span class="text-zinc-700 dark:text-zinc-300">${escapeHtml(s.name)}</span>
+                      <span class="font-semibold text-zinc-900 dark:text-zinc-100 shrink-0">${escapeHtml(s.amount)}</span>
+                    </div>
+                  `
+                    )
+                    .join("")}
+                </div>
+              </div>
+
+              <div class="space-y-2">
+                <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-500">烹飪步驟</div>
+                ${(d.steps || [])
+                  .map(
+                    (step, sIdx) => `
+                  <div class="flex items-start gap-2.5 text-xs sm:text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">
+                    <span class="w-5 h-5 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">${sIdx + 1}</span>
+                    <div>${escapeHtml(step)}</div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>
+
+              ${
+                d.fire_tips
+                  ? `<div class="rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900 p-3 text-xs text-amber-900 dark:text-amber-200">
+                       <strong>🔥 火候小撇步：</strong>${escapeHtml(d.fire_tips)}
+                     </div>`
+                  : ""
+              }
+            </div>
+          `;
+        })
+        .join("");
+
+      innerHtml = `<div class="space-y-4">${selectorBar}${dishDetailsHtml}</div>`;
+    } else {
+      // Tab 3: 統一備料與採買
+      const groupsHtml = consolidated
+        .map(
+          (grp) => `
+          <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-950/50 p-4 space-y-2">
+            <h4 class="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">${escapeHtml(grp.group)}</h4>
+            <div class="divide-y divide-dashed divide-zinc-200 dark:divide-zinc-800">
+              ${(grp.items || [])
+                .map(
+                  (it) => `
+                <div class="py-2 flex items-center justify-between gap-2 text-xs">
+                  <div class="min-w-0">
+                    <div class="font-semibold text-zinc-800 dark:text-zinc-100">${escapeHtml(it.name)}</div>
+                    <div class="text-[11px] text-zinc-400 truncate">用於：${escapeHtml((it.used_in || []).join("、"))}</div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span class="font-semibold text-zinc-700 dark:text-zinc-300">${escapeHtml(it.amount)}</span>
+                    <button
+                      type="button"
+                      class="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-[11px] font-medium cursor-pointer"
+                      data-ms-single-ing-name="${encodeURIComponent(it.name)}"
+                      data-ms-single-ing-amt="${encodeURIComponent(it.amount)}"
+                    >+採買</button>
+                  </div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </div>
+        `
+        )
+        .join("");
+
+      innerHtml = `
+        <div class="space-y-4">
+          <div class="rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <i data-lucide="shopping-bag" class="w-4 h-4 text-zinc-600 dark:text-zinc-400"></i>
+              <span class="text-xs font-bold">整桌食材匯入採買清單</span>
+              <input
+                type="text"
+                id="modal-ms-import-loc"
+                class="ui-input !w-40 !h-8 !text-xs"
+                list="shopping-locations-datalist"
+                value=""
+                placeholder="採買地點（選填）"
+              />
+            </div>
+            <button type="button" class="ui-btn-primary !h-8 !text-xs" id="btn-modal-ms-import-all">
+              一鍵匯入整桌食材
+            </button>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">${groupsHtml}</div>
+        </div>
+      `;
+    }
+
+    body.innerHTML = `${tabsHtml}${innerHtml}`;
+
+    // Bind modal internal events
+    body.querySelectorAll("[data-ms-modal-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        mealSetModalTab = btn.getAttribute("data-ms-modal-tab");
+        this.renderMealSetModalBody();
+      });
+    });
+
+    body.querySelectorAll("[data-jump-ms-dish]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        mealSetModalTab = "dishes";
+        mealSetModalDishIdx = parseInt(btn.getAttribute("data-jump-ms-dish"), 10);
+        this.renderMealSetModalBody();
+      });
+    });
+
+    body.querySelectorAll("[data-ms-dish-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        mealSetModalDishIdx = parseInt(btn.getAttribute("data-ms-dish-idx"), 10);
+        this.renderMealSetModalBody();
+      });
+    });
+
+    body.querySelectorAll("[data-toggle-fav-recipe]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const raw = btn.getAttribute("data-toggle-fav-recipe");
+        const src = btn.getAttribute("data-fav-source");
+        if (!raw) return;
+        await this.toggleFavorite(JSON.parse(decodeURIComponent(raw)), src ? decodeURIComponent(src) : "三菜一湯");
+      });
+    });
+
+    const locInput = body.querySelector("#modal-ms-import-loc");
+    body.querySelector("#btn-modal-ms-import-all")?.addEventListener("click", async () => {
+      const loc = (locInput?.value || "").trim();
+      await this.importMealSetToShoppingList(ms, loc);
+    });
+
+    body.querySelectorAll("[data-ms-single-ing-name]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const loc = (locInput?.value || "").trim();
+        const name = decodeURIComponent(btn.getAttribute("data-ms-single-ing-name"));
+        const amt = decodeURIComponent(btn.getAttribute("data-ms-single-ing-amt"));
+        await this.importSingleIngredientToShoppingList(name, amt, `三菜一湯：${ms.title}`, loc);
+      });
+    });
+
+    refreshIcons();
   },
 
   openRecipeModal(recipe, sourceLabel = "自煮正餐推薦") {
@@ -1175,7 +2458,6 @@ export const RecipesWidget = {
         </div>
       </div>
 
-      <!-- 一鍵匯入智慧採買清單（採買地點不預設為全聯） -->
       <div class="rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="flex items-center gap-2 flex-wrap">
           <i data-lucide="shopping-bag" class="w-4 h-4 text-zinc-600 dark:text-zinc-400"></i>

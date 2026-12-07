@@ -17,9 +17,12 @@ const QUICK_STOCK_CHIPS = [
   { code: "00878", label: "00878 高股息" },
 ];
 
+const DEFAULT_VISIBLE_COUNT = 5;
+
 let currentContainer = null;
 let top5Data = null;
 let activeTab = "top5"; // 'top5' | 'favorites'
+let showAllTop10 = false; // 超過 5 檔預設收合，點按鈕可展開第 6~10 檔
 let favoriteItems = [];
 let favoriteCodes = new Set();
 let isRecomputing = false;
@@ -27,6 +30,7 @@ let sseConnection = null;
 let sseState = "connecting"; // 'connecting' | 'live' | 'closed_market' | 'error'
 let sseMeta = { market_open: false, taipei_time: "", active_clients: 0, source: "" };
 let unloadBound = false;
+let fallbackQuoteTimer = null;
 
 // 自訂搜尋與單檔即時體檢狀態
 let searchQuery = "";
@@ -848,10 +852,48 @@ function renderMainTabContent() {
     `;
   } else {
     const items = top5Data.items || [];
-    listWrap.innerHTML =
-      items.length > 0
-        ? `<div class="space-y-3">${items.map((item) => renderStockCardHtml(item)).join("")}</div>`
-        : `<div class="text-sm text-zinc-500 text-center py-6">暫無符合 5 項硬性門檻之標的</div>`;
+    if (items.length === 0) {
+      listWrap.innerHTML = `<div class="text-sm text-zinc-500 text-center py-6">暫無符合 5 項硬性門檻之標的</div>`;
+    } else {
+      const hasOverflow = items.length > DEFAULT_VISIBLE_COUNT;
+      const visibleItems = showAllTop10 || !hasOverflow ? items : items.slice(0, DEFAULT_VISIBLE_COUNT);
+      const hiddenCount = Math.max(0, items.length - DEFAULT_VISIBLE_COUNT);
+
+      const toggleOverflowBtnHtml = hasOverflow
+        ? `
+          <div class="pt-1 flex justify-center">
+            <button
+              type="button"
+              id="btn-stocks-toggle-overflow"
+              aria-expanded="${showAllTop10 ? "true" : "false"}"
+              class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-xs sm:text-sm font-bold text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer shadow-sm"
+            >
+              <i data-lucide="${showAllTop10 ? "chevron-up" : "chevron-down"}" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+              <span>${
+                showAllTop10
+                  ? `收合第 ${DEFAULT_VISIBLE_COUNT + 1} ~ ${items.length} 檔（僅顯示前 ${DEFAULT_VISIBLE_COUNT} 檔）`
+                  : `展開其餘 ${hiddenCount} 檔精選標的（#${DEFAULT_VISIBLE_COUNT + 1} ~ #${items.length}）`
+              }</span>
+            </button>
+          </div>
+        `
+        : "";
+
+      listWrap.innerHTML = `
+        <div class="space-y-3">
+          ${visibleItems.map((item) => renderStockCardHtml(item)).join("")}
+        </div>
+        ${toggleOverflowBtnHtml}
+      `;
+    }
+  }
+
+  const toggleOverflowBtn = listWrap.querySelector("#btn-stocks-toggle-overflow");
+  if (toggleOverflowBtn) {
+    toggleOverflowBtn.addEventListener("click", () => {
+      showAllTop10 = !showAllTop10;
+      renderMainTabContent();
+    });
   }
 
   listWrap.querySelectorAll("[data-stock-toggle]").forEach((btn) => {
@@ -879,15 +921,15 @@ function updateSseStatusBadge() {
   if (sseState === "live") {
     badge.className =
       "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800";
-    badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span><span>盤中 SSE 即時推播 (${escapeHtml(sseMeta.taipei_time || "")})</span>`;
+    badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span><span>盤中每 30 秒背景刷新 (${escapeHtml(sseMeta.taipei_time || "")})</span>`;
   } else if (sseState === "closed_market") {
     badge.className =
       "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700";
-    badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-sky-500"></span><span>休市 · 顯示最新收盤價</span>`;
+    badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-sky-500"></span><span>休市 · 每日 00:00 / 14:00 背景自動同步</span>`;
   } else if (sseState === "error") {
     badge.className =
       "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-200 dark:border-amber-800";
-    badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span><span>SSE 重連中...</span>`;
+    badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span><span>報價背景重連中...</span>`;
   } else {
     badge.className =
       "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400";
@@ -976,7 +1018,35 @@ function applyQuotesToDom(eventPayload) {
   }
 }
 
+function stopFallbackQuotePolling() {
+  if (fallbackQuoteTimer) {
+    clearInterval(fallbackQuoteTimer);
+    fallbackQuoteTimer = null;
+  }
+}
+
+function startFallbackQuotePollingIfNeeded() {
+  if (fallbackQuoteTimer || !sseMeta.market_open) return;
+  fallbackQuoteTimer = setInterval(async () => {
+    if (document.hidden || sseState === "live" || !sseMeta.market_open) {
+      if (sseState === "live" || !sseMeta.market_open) {
+        stopFallbackQuotePolling();
+      }
+      return;
+    }
+    try {
+      const res = await fetch("/api/quotes");
+      if (res.ok) {
+        applyQuotesToDom(await res.json());
+      }
+    } catch {
+      // ignore silent background error
+    }
+  }, 30000);
+}
+
 function closeSseConnection() {
+  stopFallbackQuotePolling();
   if (sseConnection) {
     try {
       sseConnection.close();
@@ -1000,6 +1070,7 @@ function connectSseStream() {
 
   es.addEventListener("quotes", (ev) => {
     try {
+      stopFallbackQuotePolling();
       applyQuotesToDom(JSON.parse(ev.data));
     } catch {
       // ignore
@@ -1009,26 +1080,32 @@ function connectSseStream() {
   es.addEventListener("top5_updated", async () => {
     detailsCache.clear();
     isRecomputing = false;
+    // 背景靜默刷新，不跳出右下角通知 Toast
     await StocksWidget.loadInitialData();
-    showToast("每日精選 Top 5 背景重算完成，已自動刷新！");
   });
 
   es.onerror = () => {
     sseState = "error";
     updateSseStatusBadge();
+    startFallbackQuotePollingIfNeeded();
   };
 
   if (!unloadBound) {
     unloadBound = true;
     window.addEventListener("beforeunload", closeSseConnection);
     window.addEventListener("pagehide", closeSseConnection);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && (!sseConnection || sseConnection.readyState === EventSource.CLOSED)) {
+        connectSseStream();
+      }
+    });
   }
 }
 
 export const StocksWidget = {
   id: "stocks",
-  name: "穩健價值股息每日精選 Top 5",
-  description: "證交所 6 支 OpenAPI + FinMind 5年財報、自訂查詢體檢、我的最愛與盤中 SSE 推播",
+  name: "穩健價值股息每日精選 Top 10",
+  description: "證交所 6 支 OpenAPI + MIS 即時校準 + FinMind 5年財報、每日 00:00/14:00 背景同步與盤中 SSE 推播",
   slotSelector: "#widget-slot-stocks",
 
   async mount(container) {
@@ -1137,11 +1214,11 @@ export const StocksWidget = {
             </div>
             <div class="min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
-                <h2 class="text-base sm:text-lg font-extrabold tracking-tight truncate">每日精選 Top 5（穩健價值股息）</h2>
+                <h2 class="text-base sm:text-lg font-extrabold tracking-tight truncate">每日精選 Top ${(top5Data.items || []).length || 10}（穩健價值股息）</h2>
                 ${cachePill}
               </div>
               <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                最後更新：${escapeHtml(top5Data.updated_at_display || "")} · 掃描 ${stats.stage1_total || "-"} 檔 → 通過硬性門檻＆未來展望 ≥ 4 分共 ${stats.hard_gate_passed || "-"} 檔
+                最後更新：${escapeHtml(top5Data.updated_at_display || "")} · 掃描 ${stats.stage1_total || "-"} 檔 → 精選 ${(top5Data.items || []).length || 10} 檔（預設顯示前 5 檔，可展開其餘標的）
               </p>
             </div>
           </div>
@@ -1171,7 +1248,7 @@ export const StocksWidget = {
                 class="seg-tab ${activeTab === "top5" ? "active" : ""}"
               >
                 <i data-lucide="award" class="w-3.5 h-3.5"></i>
-                <span>每日精選 Top 5</span>
+                <span>每日精選 Top ${(top5Data.items || []).length || 10}</span>
               </button>
               <button
                 type="button"
@@ -1221,7 +1298,7 @@ export const StocksWidget = {
         </div>
 
         <div class="ui-card-footer">
-          <span>資料來源：臺灣證券交易所公開資料（搭配 FinMind 近 5 年財報季度快取 · 每日 15:30 自動更新）</span>
+          <span>資料來源：臺灣證券交易所公開資料 + MIS 即時校準（盤中免開網頁背景持續更新 · 每日 00:00 / 14:00 自動同步）</span>
           <span class="font-semibold text-zinc-600 dark:text-zinc-300">本資訊僅為個人量化研究紀錄，非投資建議</span>
         </div>
       </article>

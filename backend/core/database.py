@@ -115,6 +115,34 @@ def init_db():
             )
         """)
 
+        # Module 3: Daily & Custom 3-Dish-1-Soup Meal Sets (每日三菜一湯 / 從最愛組合三菜一湯)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS daily_meal_sets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date_str TEXT NOT NULL,
+                source_mode TEXT NOT NULL DEFAULT 'daily',
+                title TEXT NOT NULL,
+                servings TEXT NOT NULL DEFAULT '2-3 人份',
+                meal_set_json TEXT NOT NULL,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        # Module 3: Permanent Favorite 3-Dish-1-Soup Meal Sets (三菜一湯我的最愛，永久保留)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS favorite_meal_sets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                set_key TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                subtitle TEXT NOT NULL DEFAULT '',
+                servings TEXT NOT NULL DEFAULT '2-3 人份',
+                meal_set_json TEXT NOT NULL,
+                source_label TEXT NOT NULL DEFAULT '',
+                saved_at TEXT NOT NULL
+            )
+        """)
+
         # Schedule execution log
         cur.execute("""
             CREATE TABLE IF NOT EXISTS cron_logs (
@@ -298,4 +326,13 @@ def cleanup_previous_days(today_str: str) -> dict:
     with get_db() as conn:
         c1 = conn.execute("DELETE FROM recipe_batches WHERE date_str < ?", (today_str,)).rowcount
         c2 = conn.execute("DELETE FROM dining_recommendations WHERE date_str < ?", (today_str,)).rowcount
-        return {"deleted_recipe_batches": c1, "deleted_dining_batches": c2, "kept_from_date": today_str}
+        c3 = conn.execute(
+            "DELETE FROM daily_meal_sets WHERE source_mode = 'daily' AND date_str < ?",
+            (today_str,),
+        ).rowcount
+        return {
+            "deleted_recipe_batches": c1,
+            "deleted_dining_batches": c2,
+            "deleted_daily_meal_sets": c3,
+            "kept_from_date": today_str,
+        }

@@ -22,7 +22,9 @@ from backend.core.database import get_db
 from backend.core.module_registry import BaseModule
 from backend.modules.stocks.screener import (
     MIN_OUTLOOK_SCORE_5,
+    TOP_N_STOCKS,
     analyze_single_stock,
+    fetch_twse_mis_quotes_batch,
     http_get_json,
     recompute_live_metrics_for_price,
     run_daily_screening_pipeline,
@@ -30,15 +32,19 @@ from backend.modules.stocks.screener import (
     search_market_directory,
 )
 
-TOP5_CACHE_KEY = "stocks_top5_summary_v3"
+TOP5_CACHE_KEY = "stocks_top10_summary_v4"
 FAVORITES_CACHE_KEY = "stocks_favorites_v1"
-DETAILS_CACHE_PREFIX = "stocks_detail_v2_"
+DETAILS_CACHE_PREFIX = "stocks_detail_v3_"
 MIS_PROXY_CACHE_PREFIX = "stocks_mis_proxy_"
-RECOMPUTE_JOB_KEY = "stocks_top5_recompute_v2"
-TOP5_TTL_SECONDS = 6 * 3600
+RECOMPUTE_JOB_KEY = "stocks_top10_recompute_v4"
+TOP5_TTL_SECONDS = 0  # 當日快取常駐 RAM，於每日 00:00、14:00 排程或手動重算時更新（盤中背景持續同步即時價）
 DETAILS_TTL_SECONDS = 12 * 3600
-MIS_CACHE_TTL_SECONDS = 20  # 15~30 秒記憶體快取防止頻繁請求證交所 MIS 被擋
-SSE_POLL_INTERVAL_SECONDS = 16
+MIS_CACHE_TTL_SECONDS = 25  # 盤中 25 秒記憶體快取（防限流）
+MIS_AFTER_HOURS_TTL_SECONDS = 300  # 盤後 5 分鐘快取（確保隨時取得當日 13:30 實際收盤價）
+SSE_POLL_INTERVAL_SECONDS = 30
+BACKGROUND_IDLE_POLL_INTERVAL_SECONDS = 60  # 無瀏覽器連線時盤中每 60 秒於後端靜默更新
+AUTO_RECOMPUTE_COOLDOWN_SECONDS = 1800  # 背景自動重算冷卻保護（避免任何異常狀態下重複迴圈觸發）
+DAILY_SCHEDULE_HOURS = (0, 14)  # 每日台灣時間 00:00 與 14:00 自動背景同步重算
 
 TWSE_MIS_API_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
 TWSE_MOPS_NEWS_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"
@@ -46,10 +52,10 @@ TWSE_MOPS_NEWS_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"
 
 class StockQuoteBroker:
     """
-    單一共享盤中抓價器（Single Shared Poller for SSE & REST Proxy）
-    - 嚴格遵守：僅當 active_sse_clients > 0 且台灣股市開盤（週一～週五 09:00–13:35 Asia/Taipei）
-      才啟動背景迴圈每 16 秒向證交所 MIS API 抓取一次即時價格並廣播。
-    - 休市或無瀏覽器連線時絕不空轉背景迴圈；REST Proxy (/api/quotes) 亦共享 20 秒記憶體快取。
+    單一共享盤中／盤後抓價器（Single Shared Poller for SSE & REST Proxy）
+    - 開盤時段（週一～週五 09:00–13:35 Asia/Taipei）：即使未開啟網頁（active_sse_clients == 0），
+      後端依然自動於背景持續輪詢證交所 MIS（有人看網頁每 30 秒、無人開網頁每 60 秒），隨時維持最新即時股價。
+    - 休市時段（13:35 後與假日）：允許以 5 分鐘快取向證交所 MIS 校準當日 13:30 實際收盤價，杜絕股價落差。
     """
 
     def __init__(self, get_top5_items_fn, on_quote_update_fn=None):
@@ -139,7 +145,7 @@ class StockQuoteBroker:
         q: queue.Queue = queue.Queue(maxsize=32)
         with self._lock:
             self._subscribers.add(q)
-            if len(self._subscribers) > 0 and is_twse_market_open() and not self._poller_running:
+            if is_twse_market_open() and not self._poller_running:
                 self._start_poller_locked()
         self._enqueue_safe(q, ("quotes", self.build_quotes_event_payload(source="initial_snapshot")))
         return q
@@ -175,82 +181,61 @@ class StockQuoteBroker:
         self._poller_thread.start()
 
     def ensure_poller_if_needed(self) -> None:
+        """開盤時段無論是否開啟網頁，自動維持後端背景抓價器持續運作。"""
         with self._lock:
-            if len(self._subscribers) > 0 and is_twse_market_open() and not self._poller_running:
+            if is_twse_market_open() and not self._poller_running:
                 self._start_poller_locked()
 
     def _poll_loop(self) -> None:
         try:
             while True:
                 now_tp = get_taipei_now()
-                with self._lock:
-                    if len(self._subscribers) == 0 or not is_twse_market_open(now_tp):
-                        break
+                if not is_twse_market_open(now_tp):
+                    break
 
                 updated = self._fetch_twse_mis_for_top5()
-                if updated:
+                if updated and self.active_sse_clients > 0:
                     payload = self.build_quotes_event_payload(source="twse_mis_live")
                     self.broadcast("quotes", payload)
 
-                for _ in range(SSE_POLL_INTERVAL_SECONDS):
+                # 有瀏覽器連線時每 30 秒刷新；無人開網頁時仍於背景每 60 秒更新一次
+                wait_sec = SSE_POLL_INTERVAL_SECONDS if self.active_sse_clients > 0 else BACKGROUND_IDLE_POLL_INTERVAL_SECONDS
+                for _ in range(wait_sec):
                     time.sleep(1)
-                    with self._lock:
-                        if len(self._subscribers) == 0 or not is_twse_market_open():
-                            return
+                    if not is_twse_market_open():
+                        return
+                    # 若原本無人開網頁但中途有人開啟網頁，提早結束等待立即切回 30 秒節奏
+                    if wait_sec == BACKGROUND_IDLE_POLL_INTERVAL_SECONDS and self.active_sse_clients > 0:
+                        break
         finally:
             with self._lock:
                 self._poller_running = False
 
-    def _fetch_twse_mis_raw(self, codes: List[str]) -> Optional[Dict[str, Dict[str, Any]]]:
-        """受 20 秒記憶體快取保護的證交所 MIS 批次查詢（支援 SSE 與 REST Proxy 共用）。"""
+    def _fetch_twse_mis_raw(self, codes: List[str], force: bool = False) -> Optional[Dict[str, Dict[str, Any]]]:
+        """受記憶體快取保護的證交所 MIS 批次查詢（支援盤中即時價與盤後實際收盤價校準）。"""
         clean_codes = sorted({str(c).strip() for c in codes if str(c).strip().isalnum()})
         if not clean_codes:
             return {}
 
         cache_key = f"{MIS_PROXY_CACHE_PREFIX}{'_'.join(clean_codes)}"
-        cached, is_fresh, _ = memory_cache.get(cache_key)
-        if cached is not None and is_fresh:
-            return cached
+        if not force:
+            cached, is_fresh, _ = memory_cache.get(cache_key)
+            if cached is not None and is_fresh:
+                return cached
 
-        ex_ch = "|".join(f"tse_{code}.tw" for code in clean_codes)
-        url = f"{TWSE_MIS_API_URL}?{urllib.parse.urlencode({'json': '1', 'delay': '0', 'ex_ch': ex_ch})}"
-        data = http_get_json(url, timeout=6.0)
-        if not data or not isinstance(data.get("msgArray"), list):
-            return None
-
-        now_time_str = get_taipei_now().strftime("%H:%M:%S")
-        parsed: Dict[str, Dict[str, Any]] = {}
-        for row in data["msgArray"]:
-            code = str(row.get("c") or "").strip()
-            if not code:
-                continue
-            live_price = safe_float(row.get("z"), 0.0)
-            if live_price <= 0:
-                bid_str = str(row.get("b") or "").split("_")[0]
-                live_price = safe_float(bid_str, 0.0)
-            prev_close = safe_float(row.get("y"), 0.0)
-            if live_price <= 0:
-                live_price = prev_close
-            if live_price <= 0:
-                continue
-            parsed[code] = {
-                "code": code,
-                "name": str(row.get("n") or code).strip(),
-                "price": round(live_price, 2),
-                "prev_close": round(prev_close or live_price, 2),
-                "quote_time": str(row.get("t") or now_time_str).strip() or now_time_str,
-            }
-
+        parsed = fetch_twse_mis_quotes_batch(clean_codes, timeout=6.0)
         if parsed:
-            memory_cache.set(cache_key, parsed, ttl_seconds=MIS_CACHE_TTL_SECONDS, persist_disk=False)
-        return parsed
+            ttl = MIS_CACHE_TTL_SECONDS if is_twse_market_open() else MIS_AFTER_HOURS_TTL_SECONDS
+            memory_cache.set(cache_key, parsed, ttl_seconds=ttl, persist_disk=False)
+            return parsed
+        return None
 
-    def _fetch_twse_mis_for_top5(self) -> bool:
+    def _fetch_twse_mis_for_top5(self, force: bool = False) -> bool:
         items = self._get_top5_items()
         if not items:
             return False
         codes = [it["code"] for it in items]
-        raw_map = self._fetch_twse_mis_raw(codes)
+        raw_map = self._fetch_twse_mis_raw(codes, force=force)
         if not raw_map:
             return False
 
@@ -283,7 +268,7 @@ class StockQuoteBroker:
         with self._lock:
             self._latest_quotes.update(updated_quotes)
             self._last_poll_at = get_taipei_now().isoformat()
-            self._last_poll_source = "twse_mis_live"
+            self._last_poll_source = "twse_mis_live" if is_twse_market_open() else "twse_mis_close_sync"
 
         if callable(self._on_quote_update):
             self._on_quote_update(updated_quotes)
@@ -292,8 +277,8 @@ class StockQuoteBroker:
     def get_quotes_proxy(self, codes: Optional[List[str]] = None) -> Dict[str, Any]:
         """
         REST Proxy 端點（GET /api/quotes?codes=...）：
-        - 休市時段直接回傳最新收盤價（不請求 MIS）
-        - 開盤時段透過 20 秒記憶體快取代理查詢證交所 MIS，避免頻繁請求被擋
+        - 開盤時段：25 秒記憶體快取查詢證交所 MIS 即時成交價
+        - 休市時段：5 分鐘記憶體快取查詢證交所 MIS 當日實際收盤價（確保與盤後真實收盤零落差）
         """
         now_tp = get_taipei_now()
         market_open = is_twse_market_open(now_tp)
@@ -307,10 +292,10 @@ class StockQuoteBroker:
         quotes_out: Dict[str, Dict[str, Any]] = {}
         source = "close_cache"
 
-        if market_open and target_codes:
+        if target_codes:
             raw_map = self._fetch_twse_mis_raw(target_codes)
             if raw_map:
-                source = "twse_mis_cached_proxy"
+                source = "twse_mis_cached_proxy" if market_open else "twse_mis_close_sync"
                 for code, raw_q in raw_map.items():
                     base = item_map.get(code)
                     if base:
@@ -376,14 +361,27 @@ class StockQuoteBroker:
 
 class StocksDividendModule(BaseModule):
     module_id = "stocks"
-    name = "穩健價值股息每日精選 Top 5"
-    description = "證交所 6 支 OpenAPI + FinMind 5年財報季快取、5項硬性門檻、100分5維度模型與盤中 SSE 推播"
+    name = "穩健價值股息每日精選 Top 10"
+    description = "證交所 6 支 OpenAPI + MIS 即時價校準 + FinMind 5年財報、每日 00:00/14:00 同步與盤中背景更新"
 
     def __init__(self):
+        self._auto_recompute_lock = threading.RLock()
+        self._last_auto_recompute_ts: float = 0.0
         self.quote_broker = StockQuoteBroker(
             get_top5_items_fn=self._get_current_top5_items_fast,
             on_quote_update_fn=self._apply_live_quotes_to_ram,
         )
+
+    def _trigger_auto_recompute_with_cooldown(self, reason: str) -> bool:
+        """受冷卻時間保護的自動背景重算，杜絕快取狀態異常時造成重複重算迴圈。"""
+        now_ts = time.time()
+        with self._auto_recompute_lock:
+            if (now_ts - self._last_auto_recompute_ts) < AUTO_RECOMPUTE_COOLDOWN_SECONDS:
+                return False
+            started = self.trigger_recompute_async(reason=reason)
+            if started:
+                self._last_auto_recompute_ts = now_ts
+            return started
 
     def _get_current_top5_items_fast(self) -> List[Dict[str, Any]]:
         """合併 Top 5 與「我的最愛」自選股供盤中單一共享 SSE 抓價器同步追蹤。"""
@@ -556,20 +554,22 @@ class StocksDividendModule(BaseModule):
         for r in rows:
             s = json.loads(r["summary_json"])
             d = json.loads(r["details_json"])
-            # 若為舊版規則產生之快取（未達未來展望 >= 4.0 分門檻），忽略舊快取強制重新運算
-            outlook_s = float(s.get("outlook_score_5") or 0.0)
-            if outlook_s < MIN_OUTLOOK_SCORE_5:
-                return None
             summary_items.append(s)
             memory_cache.set(f"{DETAILS_CACHE_PREFIX}{s['code']}", d, ttl_seconds=DETAILS_TTL_SECONDS, persist_disk=False)
 
+        # 若為舊版僅存 5 檔的快取，忽略舊快取以自動升級為 10 檔並完成最新 MIS 即時價校準
+        if len(summary_items) < TOP_N_STOCKS:
+            return None
+
+        source_str = run_row["source_summary"] if run_row else "SQLite 持久化歷史選股快取"
+        if "MIS 即時校準" not in source_str:
+            return None
         updated_iso = rows[0]["created_at"]
         try:
             updated_disp = datetime.fromisoformat(updated_iso).strftime("%Y-%m-%d %H:%M")
         except Exception:
             updated_disp = updated_iso[:16]
 
-        source_str = run_row["source_summary"] if run_row else "SQLite 持久化歷史選股快取"
         payload = {
             "trade_date": trade_date,
             "updated_at": updated_iso,
@@ -593,13 +593,12 @@ class StocksDividendModule(BaseModule):
     def get_top5_summary(self) -> Tuple[Dict[str, Any], str]:
         today_str = get_taipei_now().strftime("%Y-%m-%d")
 
-        # 1. RAM 記憶體快取優先
+        # 1. RAM 記憶體快取優先（當日已算好就直接回傳，不重複觸發重算；僅跨日尚未更新時背景補算一次）
         cached, is_fresh, _ = memory_cache.get(TOP5_CACHE_KEY)
         if cached is not None:
             is_today = cached.get("trade_date") == today_str
-            is_live = cached.get("is_live_data", False)
-            if (not is_fresh) or (not is_today) or (not is_live):
-                self.trigger_recompute_async(reason="stale_ram_revalidate")
+            if not is_today:
+                self._trigger_auto_recompute_with_cooldown(reason="daily_date_rollover")
             payload = dict(cached)
             payload["cache_layer"] = "ram"
             payload["is_updating"] = memory_cache.is_job_running(RECOMPUTE_JOB_KEY)
@@ -610,8 +609,8 @@ class StocksDividendModule(BaseModule):
         # 2. 冷啟動 SQLite 磁碟備援
         db_val = self._load_latest_top5_from_sqlite()
         if db_val is not None:
-            if db_val.get("trade_date") != today_str or not db_val.get("is_live_data"):
-                self.trigger_recompute_async(reason="cold_start_sqlite_revalidate")
+            if db_val.get("trade_date") != today_str:
+                self._trigger_auto_recompute_with_cooldown(reason="cold_start_sqlite_rollover")
             payload = dict(db_val)
             payload["cache_layer"] = "disk_sqlite"
             payload["is_updating"] = memory_cache.is_job_running(RECOMPUTE_JOB_KEY)
@@ -623,8 +622,8 @@ class StocksDividendModule(BaseModule):
         disk_val, disk_fresh, _ = memory_cache.load_disk(TOP5_CACHE_KEY, ttl_seconds=TOP5_TTL_SECONDS)
         if disk_val is not None:
             self.quote_broker.sync_from_top5(disk_val.get("items", []))
-            if (not disk_fresh) or disk_val.get("trade_date") != today_str:
-                self.trigger_recompute_async(reason="cold_start_json_revalidate")
+            if disk_val.get("trade_date") != today_str:
+                self._trigger_auto_recompute_with_cooldown(reason="cold_start_json_rollover")
             payload = dict(disk_val)
             payload["cache_layer"] = "disk_json"
             payload["is_updating"] = memory_cache.is_job_running(RECOMPUTE_JOB_KEY)
@@ -636,7 +635,7 @@ class StocksDividendModule(BaseModule):
         started_at = get_taipei_now().isoformat()
         bootstrap_res = run_daily_screening_pipeline(allow_live_network=False)
         top5_payload = self._save_screening_result_to_db(bootstrap_res, "first_boot_baseline", started_at)
-        self.trigger_recompute_async(reason="first_boot_live_fetch")
+        self._trigger_auto_recompute_with_cooldown(reason="first_boot_live_fetch")
 
         payload = dict(top5_payload)
         payload["cache_layer"] = "bootstrap_ram"
@@ -662,6 +661,7 @@ class StocksDividendModule(BaseModule):
                 "updated_at": top5_payload["updated_at"],
                 "updated_at_display": top5_payload["updated_at_display"],
                 "source": top5_payload["source"],
+                "reason": reason,
             },
         )
         return top5_payload
@@ -978,27 +978,54 @@ class StocksDividendModule(BaseModule):
         }
 
     # ------------------------------------------------------------------
-    # 啟動預熱 & 交易日 15:30 定時排程
+    # 啟動預熱 & 背景持續更新（開盤自動背景抓價 + 每日 00:00 與 14:00 靜默排程）
     # ------------------------------------------------------------------
+    def _sync_mis_quotes_background(self, force: bool = False) -> None:
+        memory_cache.trigger_background(
+            "stocks_mis_quote_sync",
+            lambda: self._run_mis_quote_sync_and_broadcast(force=force),
+        )
+
+    def _run_mis_quote_sync_and_broadcast(self, force: bool = False) -> None:
+        updated = self.quote_broker._fetch_twse_mis_for_top5(force=force)
+        if updated and self.quote_broker.active_sse_clients > 0:
+            payload = self.quote_broker.build_quotes_event_payload(
+                source="twse_mis_live" if is_twse_market_open() else "twse_mis_close_sync"
+            )
+            self.quote_broker.broadcast("quotes", payload)
+
     def on_startup(self) -> None:
         today_str = get_taipei_now().strftime("%Y-%m-%d")
         loaded = self._load_latest_top5_from_sqlite()
         if loaded is not None:
-            if loaded.get("trade_date") != today_str or not loaded.get("is_live_data"):
-                self.trigger_recompute_async(reason="startup_warmup_refresh")
+            if loaded.get("trade_date") != today_str:
+                self._trigger_auto_recompute_with_cooldown(reason="startup_warmup_refresh")
+            else:
+                # 即使今日已算好，啟動後仍立刻在背景向證交所 MIS 校準一次最新成交／收盤價
+                self._sync_mis_quotes_background(force=True)
         else:
             started_at = get_taipei_now().isoformat()
             bootstrap_res = run_daily_screening_pipeline(allow_live_network=False)
             self._save_screening_result_to_db(bootstrap_res, "startup_baseline", started_at)
-            self.trigger_recompute_async(reason="startup_warmup_live")
+            self._trigger_auto_recompute_with_cooldown(reason="startup_warmup_live")
+
+        # 若啟動時正值盤中，立即啟用背景抓價器（不需等待瀏覽器連線）
+        self.quote_broker.ensure_poller_if_needed()
 
     def on_cron_tick(self, now_dt: datetime) -> None:
         now_tp = get_taipei_now()
+        # 1. 開市時段（週一~五 09:00–13:35）無論是否開啟網頁，自動維持後端背景持續抓取即時股價
         self.quote_broker.ensure_poller_if_needed()
 
-        if now_tp.weekday() < 5 and now_tp.hour == 15 and now_tp.minute == 30:
+        # 2. 週一~五收盤後 13:35 立即向證交所 MIS 鎖定當日最終收盤價
+        if now_tp.weekday() < 5 and now_tp.hour == 13 and now_tp.minute == 35:
+            self._sync_mis_quotes_background(force=True)
+
+        # 3. 每日台灣時間 00:00 與 14:00 準時於後端背景靜默重算 Top 10 並同步實際最新價格（免開網頁）
+        if now_tp.hour in DAILY_SCHEDULE_HOURS and now_tp.minute == 0:
             today_str = now_tp.strftime("%Y-%m-%d")
-            job_key = "stocks_daily_1530"
+            slot_str = f"{now_tp.hour:02d}:00"
+            job_key = f"stocks_daily_{now_tp.hour:02d}00"
             with get_db() as conn:
                 row = conn.execute(
                     "SELECT last_run_date FROM cron_logs WHERE job_key = ?",
@@ -1008,9 +1035,9 @@ class StocksDividendModule(BaseModule):
                     return
                 conn.execute(
                     "INSERT OR REPLACE INTO cron_logs (job_key, last_run_date, last_run_slot, updated_at) VALUES (?, ?, ?, ?)",
-                    (job_key, today_str, "15:30", now_tp.isoformat()),
+                    (job_key, today_str, slot_str, now_tp.isoformat()),
                 )
-            self.trigger_recompute_async(reason="daily_1530_close")
+            self.trigger_recompute_async(reason=f"daily_{now_tp.hour:02d}00_scheduled")
 
 
 stocks_module = StocksDividendModule()

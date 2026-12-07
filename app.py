@@ -23,6 +23,7 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 from backend.core.cache import get_taipei_now, memory_cache
 from backend.core.config import Config, get_lan_ips
 from backend.core.database import init_db, get_settings, update_settings, cleanup_previous_days
+from backend.core.llm import normalize_thinking_level
 from backend.core.module_registry import registry
 from backend.core.scheduler import scheduler
 from backend.modules.weather.service import weather_module
@@ -139,6 +140,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "cwa": Config.has_valid_key(Config.CWA_API_KEY),
                     "google_maps": Config.has_valid_key(Config.GOOGLE_MAPS_API_KEY),
                     "llm": Config.has_valid_key(Config.LLM_API_KEY),
+                },
+                "llm_config": {
+                    "provider": Config.LLM_PROVIDER,
+                    "model": Config.LLM_MODEL,
+                    "thinking_level": normalize_thinking_level(Config.LLM_THINKING_LEVEL),
                 },
                 "registered_modules": registry.list_metadata(),
                 "settings": get_settings(),
@@ -258,6 +264,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "favorites": favorites, "total": len(favorites)})
             return
 
+        # 模組 3：查詢永久保存的三菜一湯套餐清單
+        if path == "/api/modules/recipes/meal-set/favorites":
+            q = query.get("q", [""])[0]
+            fav_sets = recipes_module.list_favorite_meal_sets(query=q)
+            self._send_json({"ok": True, "favorite_meal_sets": fav_sets, "total": len(fav_sets)})
+            return
+
         # 6. 模組 4：全方位智慧採買清單模組 API（無搜尋詞時套用 RAM 快取）
         if path == "/api/modules/shopping":
             q = query.get("q", [""])[0]
@@ -280,14 +293,14 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
         # 7. 模組 5：今日買菜行情與比價（農業部 API CORS 備援轉發代理）
         if path == "/api/modules/market/moa-proxy":
-            allowed_keys = ("Start_time", "End_time", "MarketName", "Page")
+            allowed_keys = ("Start_time", "End_time", "MarketName", "CropCode", "CropName", "Page")
             forward_params = {}
             for key in allowed_keys:
                 vals = query.get(key)
                 if vals and vals[0].strip():
                     forward_params[key] = vals[0].strip()
-            if "MarketName" not in forward_params:
-                self._send_json({"ok": False, "error": "MarketName is required"}, status=400)
+            if "MarketName" not in forward_params and "CropCode" not in forward_params:
+                self._send_json({"ok": False, "error": "MarketName or CropCode is required"}, status=400)
                 return
 
             target_url = (
@@ -310,6 +323,82 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": f"MOA HTTP {exc.code}"}, status=502)
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"MOA proxy error: {exc}"}, status=502)
+            return
+
+        # 7.1 模組 5 擴充：農業部毛豬交易行情代理 (PorkTransType)
+        if path == "/api/modules/market/pork-proxy":
+            allowed_keys = ("Start_time", "End_time", "TransDate", "MarketName", "Page")
+            forward_params = {}
+            for key in allowed_keys:
+                vals = query.get(key)
+                if vals and vals[0].strip():
+                    forward_params[key] = vals[0].strip()
+            qs = urllib.parse.urlencode(forward_params)
+            target_url = "https://data.moa.gov.tw/api/v1/PorkTransType/" + (f"?{qs}" if qs else "")
+            req = urllib.request.Request(
+                target_url,
+                headers={"Accept": "application/json", "User-Agent": "DailyLifeDashboard/1.0"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    parsed_payload = json.loads(resp.read().decode("utf-8"))
+                    self._send_json(parsed_payload)
+            except urllib.error.HTTPError as exc:
+                self._send_json({"ok": False, "error": f"MOA Pork HTTP {exc.code}"}, status=502)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"MOA Pork proxy error: {exc}"}, status=502)
+            return
+
+        # 7.2 模組 5 擴充：農業部家禽與雞蛋交易行情代理 (白肉雞/雞蛋、紅羽土雞、黑羽土雞)
+        if path == "/api/modules/market/poultry-proxy":
+            poultry_type = (query.get("type", ["boiled_eggs"])[0] or "boiled_eggs").strip().lower()
+            endpoint_map = {
+                "boiled_eggs": "https://data.moa.gov.tw/api/v1/PoultryTransType_BoiledChicken_Eggs/",
+                "red_feather": "https://data.moa.gov.tw/api/v1/PoultryTransType_RedFeather/",
+                "black_feather": "https://data.moa.gov.tw/api/v1/PoultryTransType_BlackFeather/",
+            }
+            base_url = endpoint_map.get(poultry_type, endpoint_map["boiled_eggs"])
+            forward_params = {}
+            for key in ("Start_time", "End_time", "Page"):
+                vals = query.get(key)
+                if vals and vals[0].strip():
+                    forward_params[key] = vals[0].strip()
+            qs = urllib.parse.urlencode(forward_params)
+            target_url = base_url + (f"?{qs}" if qs else "")
+            req = urllib.request.Request(
+                target_url,
+                headers={"Accept": "application/json", "User-Agent": "DailyLifeDashboard/1.0"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    parsed_payload = json.loads(resp.read().decode("utf-8"))
+                    self._send_json(parsed_payload)
+            except urllib.error.HTTPError as exc:
+                self._send_json({"ok": False, "error": f"MOA Poultry HTTP {exc.code}"}, status=502)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"MOA Poultry proxy error: {exc}"}, status=502)
+            return
+
+        # 7.3 模組 5 擴充：農業部資料集 ID 615（畜產都市零售價格）代理
+        if path == "/api/modules/market/livestock-retail-proxy":
+            top_val = (query.get("top", ["500"])[0] or "500").strip()
+            skip_val = (query.get("skip", ["0"])[0] or "0").strip()
+            target_url = (
+                "https://data.moa.gov.tw/Service/OpenData/DataFileService.aspx"
+                f"?UnitId=615&$top={urllib.parse.quote(top_val)}&$skip={urllib.parse.quote(skip_val)}"
+            )
+            req = urllib.request.Request(
+                target_url,
+                headers={"Accept": "application/json", "User-Agent": "DailyLifeDashboard/1.0"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    parsed_payload = json.loads(resp.read().decode("utf-8"))
+                    self._send_json(parsed_payload)
+            except urllib.error.HTTPError as exc:
+                self._send_json({"ok": False, "error": f"MOA Retail 615 HTTP {exc.code}"}, status=502)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"MOA Retail 615 proxy error: {exc}"}, status=502)
             return
 
         # 靜態前端檔案服務
@@ -370,10 +459,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "settings_refresh_weather",
                     lambda: weather_module.get_forecast(county=updated["county"], town=updated["town"], force_refresh=True),
                 )
-                memory_cache.trigger_background(
-                    "settings_refresh_dining",
-                    lambda: dining_module.get_today_recommendations(force_refresh_period="all"),
-                )
+                dining_module.trigger_refresh_all_async(updated)
             self._send_json({"ok": True, "settings": updated})
             return
 
@@ -384,13 +470,72 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(data)
             return
 
-        # 手動觸發生成新一輪 5 道自煮正餐料理
+        # 手動觸發生成新一輪 5 道自煮正餐料理（支援 mode: balanced / soup / dishes）
         if path == "/api/modules/recipes/generate":
-            slot_label = body.get("slot_time") or (datetime.now().strftime("%H:%M") + " 手動推薦")
+            mode = (body.get("mode") or "balanced").strip().lower()
+            mode_tag = {"soup": "湯品推薦", "dishes": "家常菜推薦"}.get(mode, "手動推薦")
+            slot_label = body.get("slot_time") or f"{datetime.now().strftime('%H:%M')} {mode_tag}"
             today_str = datetime.now().strftime("%Y-%m-%d")
-            recipes_module.generate_batch(today_str, slot_label)
+            recipes_module.generate_batch(today_str, slot_label, mode=mode)
             data = recipes_module.get_dashboard_data(force_generate_new=False)
             self._send_json(data)
+            return
+
+        # 模組 3：重新生成今日「每日三菜一湯」
+        if path == "/api/modules/recipes/meal-set/generate":
+            servings = (body.get("servings") or "2-3 人份").strip()
+            meal_set = recipes_module.get_today_meal_set(force_regenerate=True, servings=servings)
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": True, "meal_set": meal_set, "data": data})
+            return
+
+        # 模組 3：從「我的最愛」組合製作三菜一湯
+        if path == "/api/modules/recipes/meal-set/from-favorites":
+            favorite_keys = body.get("favorite_keys")
+            servings = (body.get("servings") or "2-3 人份").strip()
+            auto_fill = bool(body.get("auto_fill", True))
+            res = recipes_module.build_meal_set_from_favorites(
+                favorite_keys=favorite_keys,
+                servings=servings,
+                auto_fill=auto_fill,
+            )
+            if not res.get("ok"):
+                self._send_json(res, status=400)
+                return
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": True, "meal_set": res["meal_set"], "data": data})
+            return
+
+        # 模組 3：切換「三菜一湯」永久我的最愛收藏
+        if path == "/api/modules/recipes/meal-set/favorites/toggle":
+            meal_set = body.get("meal_set")
+            source_label = body.get("source_label", "")
+            res = recipes_module.toggle_favorite_meal_set(meal_set, source_label=source_label)
+            if not res.get("ok"):
+                self._send_json(res, status=400)
+                return
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": True, "favorited": res["favorited"], "result": res, "data": data})
+            return
+
+        # 模組 3：刪除單筆「我的最愛」三菜一湯套餐
+        if path == "/api/modules/recipes/meal-set/favorites/delete":
+            fav_id = body.get("id") or body.get("fav_id")
+            set_key = body.get("set_key")
+            res = recipes_module.delete_favorite_meal_set(
+                fav_id=int(fav_id) if fav_id else None,
+                set_key=set_key,
+            )
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": res.get("ok", False), "result": res, "data": data})
+            return
+
+        # 模組 3：刪除單筆從最愛組合的三菜一湯歷史
+        if path == "/api/modules/recipes/meal-set/custom/delete":
+            set_id = int(body.get("set_id", 0))
+            res = recipes_module.delete_custom_meal_set(set_id)
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": res.get("ok", False), "result": res, "data": data})
             return
 
         # 手動清理歷史紀錄

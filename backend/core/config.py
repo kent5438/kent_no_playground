@@ -87,7 +87,8 @@ class Config:
     GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
     LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip()
     LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
-    LLM_MODEL = os.getenv("LLM_MODEL", "gemini-2.5-flash").strip()
+    LLM_MODEL = os.getenv("LLM_MODEL", "gemini-4-hydrogen").strip()
+    LLM_THINKING_LEVEL = os.getenv("LLM_THINKING_LEVEL", "medium").strip().lower()
     FINMIND_TOKEN = os.getenv("FINMIND_TOKEN", "").strip()
 
     DEFAULT_COUNTY = os.getenv("DEFAULT_COUNTY", "新竹縣").strip()

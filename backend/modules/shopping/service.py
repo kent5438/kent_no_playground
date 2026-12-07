@@ -494,25 +494,20 @@ class ShoppingModule(BaseModule):
     def _classify_via_llm(self, item_name: str) -> Optional[str]:
         """當規則庫未命中且已設定 LLM_API_KEY 時，使用 LLM 自動判斷商品分類。"""
         try:
+            from backend.core.llm import call_llm_text
+
             cats_str = "、".join(SHOPPING_CATEGORIES)
             prompt = (
                 f"請將採買項目「{item_name}」歸類至以下其中一個分類：{cats_str}。"
                 "請只回傳該分類的完整字串（含 Emoji），不要有任何其他文字。"
             )
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{Config.LLM_MODEL}:generateContent?key={Config.LLM_API_KEY}"
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.1},
-            }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+            ans = call_llm_text(
+                prompt,
+                thinking_level="low",
+                temperature=0.1,
+                timeout=8.0,
             )
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
-                result = json.loads(resp.read().decode("utf-8"))
-                ans = result["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if ans:
                 for c in SHOPPING_CATEGORIES:
                     if c in ans or c.split(" ", 1)[-1] in ans:
                         return c

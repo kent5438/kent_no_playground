@@ -242,6 +242,7 @@ function initPluginModal() {
     }
     const activeWidgets = widgetRegistry.listWidgets();
     const apiStatus = globalContext.systemStatus?.api_keys_configured || {};
+    const llmCfg = globalContext.systemStatus?.llm_config || {};
     const netInfo = globalContext.systemStatus?.network || {};
     const perfInfo = globalContext.systemStatus?.performance || {};
     const cacheInfo = perfInfo.cache || {};
@@ -304,8 +305,9 @@ function initPluginModal() {
             <div class="text-xs text-zinc-500">LLM 食譜研發</div>
             <div class="mt-1 text-xs font-semibold flex items-center gap-1.5 ${apiStatus.llm ? "text-emerald-600 dark:text-emerald-400" : "text-sky-600 dark:text-sky-400"}">
               <span class="w-2 h-2 rounded-full ${apiStatus.llm ? "bg-emerald-500" : "bg-sky-500"}"></span>
-              ${apiStatus.llm ? "Live LLM 已連線" : "智慧食譜引擎"}
+              ${apiStatus.llm ? `Live AI (${llmCfg.model || "gemini-4-hydrogen"})` : "智慧食譜引擎"}
             </div>
+            ${apiStatus.llm ? `<div class="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">思考深度：${llmCfg.thinking_level || "medium"}</div>` : ""}
           </div>
         </div>
       </div>
@@ -345,7 +347,7 @@ function initPluginModal() {
 function initGlobalKeyboardShortcuts() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      ["recipe-modal", "settings-modal", "plugin-modal"].forEach((id) => {
+      ["recipe-modal", "meal-set-modal", "settings-modal", "plugin-modal"].forEach((id) => {
         document.getElementById(id)?.classList.add("hidden");
       });
     }

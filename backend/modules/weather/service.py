@@ -14,10 +14,14 @@ import urllib.request
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 
-from backend.core.cache import memory_cache
+from backend.core.cache import get_taipei_now, memory_cache
 from backend.core.config import Config
 from backend.core.database import get_db, get_settings
 from backend.core.module_registry import BaseModule
+
+# 空氣品質排程更新時段（台灣時間每日 06:00 與 16:00）
+AQI_UPDATE_HOURS = (6, 16)
+AQI_SCHEDULE_LABEL = "每日 06:00、16:00 更新"
 
 # 台灣完整縣市與熱門鄉鎮區清單 (含座標，連動外食推薦也可一鍵同步)
 TAIWAN_LOCATIONS: Dict[str, List[Dict[str, Any]]] = {
@@ -221,8 +225,96 @@ class WeatherModule(BaseModule):
                 return float(t["lat"]), float(t["lng"])
         return Config.DEFAULT_LAT, Config.DEFAULT_LNG
 
-    def _refresh_weather_sync(self, county: str, town: str, lat: float, lng: float, loc_key: str) -> Dict[str, Any]:
-        """執行外部氣象 API 抓取並同步刷新 RAM 與 SQLite 磁碟快取。"""
+    def _get_current_aqi_slot(self, now_dt: Optional[datetime] = None) -> str:
+        """計算目前所屬之空氣品質更新時段鍵值（每日 06:00 與 16:00，Asia/Taipei）。"""
+        dt = now_dt or get_taipei_now()
+        if dt.hour >= 16:
+            return f"{dt.strftime('%Y-%m-%d')} 16:00"
+        if dt.hour >= 6:
+            return f"{dt.strftime('%Y-%m-%d')} 06:00"
+        prev_day = (dt - timedelta(days=1)).strftime("%Y-%m-%d")
+        return f"{prev_day} 16:00"
+
+    def _get_cached_air_quality(self, loc_key: str) -> Optional[Dict[str, Any]]:
+        """優先從 RAM 或 SQLite weather_cache 讀取目前地點既有之空氣品質快取。"""
+        ram_aqi, _, _ = memory_cache.get(f"aqi_{loc_key}")
+        if isinstance(ram_aqi, dict) and ram_aqi.get("aqi") is not None:
+            return dict(ram_aqi)
+
+        ram_weather, _, _ = memory_cache.get(f"weather_{loc_key}")
+        if isinstance(ram_weather, dict) and isinstance(ram_weather.get("air_quality"), dict):
+            return dict(ram_weather["air_quality"])
+
+        try:
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT payload_json FROM weather_cache WHERE location_key = ?",
+                    (loc_key,),
+                ).fetchone()
+                if row:
+                    cached_payload = json.loads(row["payload_json"])
+                    if isinstance(cached_payload.get("air_quality"), dict):
+                        return dict(cached_payload["air_quality"])
+        except Exception:
+            pass
+        return None
+
+    def _resolve_air_quality(
+        self,
+        county: str,
+        town: str,
+        lat: float,
+        lng: float,
+        loc_key: str,
+        force_aqi_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        依每日 06:00 與 16:00 排程取得或沿用空氣品質資料：
+        - 同一排程時段內（06:00–15:59 或 16:00–次日 05:59）優先沿用既有即時監測快取
+        - 跨入 06:00 / 16:00 新時段、無快取、僅有估算備援或強制更新時才重新抓取
+        """
+        current_slot = self._get_current_aqi_slot()
+        existing = self._get_cached_air_quality(loc_key)
+        is_existing_mock = bool(existing and "估算備援" in str(existing.get("source") or ""))
+
+        if (
+            not force_aqi_refresh
+            and existing
+            and not is_existing_mock
+            and existing.get("schedule_slot") == current_slot
+        ):
+            existing.setdefault("update_schedule", AQI_SCHEDULE_LABEL)
+            memory_cache.set(f"aqi_{loc_key}", existing, ttl_seconds=43200, persist_disk=False)
+            return existing
+
+        live_aqi = self._fetch_air_quality_open_meteo(lat, lng)
+        if live_aqi:
+            live_aqi["schedule_slot"] = current_slot
+            live_aqi["updated_at"] = get_taipei_now().isoformat()
+            live_aqi["update_schedule"] = AQI_SCHEDULE_LABEL
+            memory_cache.set(f"aqi_{loc_key}", live_aqi, ttl_seconds=43200, persist_disk=False)
+            return live_aqi
+
+        if existing:
+            existing.setdefault("update_schedule", AQI_SCHEDULE_LABEL)
+            return existing
+
+        fallback_aqi = self._generate_realistic_air_quality(county, town)
+        fallback_aqi["schedule_slot"] = current_slot
+        fallback_aqi["updated_at"] = get_taipei_now().isoformat()
+        fallback_aqi["update_schedule"] = AQI_SCHEDULE_LABEL
+        return fallback_aqi
+
+    def _refresh_weather_sync(
+        self,
+        county: str,
+        town: str,
+        lat: float,
+        lng: float,
+        loc_key: str,
+        force_aqi_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """執行外部氣象 API 抓取並同步刷新 RAM 與 SQLite 磁碟快取（空氣品質依每日 06:00 / 16:00 排程更新）。"""
         # 1. 先透過 Open-Meteo 即時氣象 API 抓取該地點精確座標的真實即時天氣、36 小時逐時與 7 天預報
         live_data = self._fetch_from_open_meteo(county, town, lat, lng)
         source = "Open-Meteo 即時氣象 API (真實觀測與預報)" if live_data else ""
@@ -240,14 +332,12 @@ class WeatherModule(BaseModule):
             payload = self._generate_realistic_forecast(county, town)
             source = "離線氣象備援模型 (目前無法連線至外部氣象 API)"
 
-        # 3. 同步取得該鄉鎮精確座標之即時空氣品質（AQI / PM2.5 / PM10 / O3）
-        live_aqi = self._fetch_air_quality_open_meteo(lat, lng)
-        if live_aqi:
-            payload["air_quality"] = live_aqi
-        elif not payload.get("air_quality"):
-            payload["air_quality"] = self._generate_realistic_air_quality(county, town)
+        # 3. 依每日 06:00 / 16:00 排程更新或沿用該鄉鎮精確座標之空氣品質（AQI / PM2.5 / PM10 / O3）
+        payload["air_quality"] = self._resolve_air_quality(
+            county, town, lat, lng, loc_key, force_aqi_refresh=force_aqi_refresh
+        )
 
-        now_iso = datetime.now().isoformat()
+        now_iso = get_taipei_now().isoformat()
         payload["source"] = source
         payload["updated_at"] = now_iso
         payload["cached"] = False
@@ -278,21 +368,30 @@ class WeatherModule(BaseModule):
         ram_key = f"weather_{loc_key}"
 
         if force_refresh:
-            return self._refresh_weather_sync(county, town, lat, lng, loc_key)
+            return self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=True)
+
+        current_aqi_slot = self._get_current_aqi_slot()
 
         # 1. RAM 記憶體快取優先
         ram_val, ram_fresh, _ = memory_cache.get(ram_key)
         if ram_val is not None:
             is_mock = "模擬資料" in (ram_val.get("source") or "") or "離線" in (ram_val.get("source") or "")
-            missing_aqi = not ram_val.get("air_quality")
-            if (not ram_fresh) or is_mock or missing_aqi:
+            aqi_obj = ram_val.get("air_quality")
+            aqi_stale = (
+                not isinstance(aqi_obj, dict)
+                or aqi_obj.get("schedule_slot") != current_aqi_slot
+                or "估算備援" in str(aqi_obj.get("source") or "")
+            )
+            if (not ram_fresh) or is_mock or aqi_stale:
                 memory_cache.trigger_background(
                     f"weather_refresh_{loc_key}",
-                    lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key),
+                    lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=aqi_stale),
                 )
             data = dict(ram_val)
             if not data.get("air_quality"):
                 data["air_quality"] = self._generate_realistic_air_quality(county, town)
+            data["air_quality"] = dict(data["air_quality"])
+            data["air_quality"].setdefault("update_schedule", AQI_SCHEDULE_LABEL)
             data["cached"] = True
             data["cache_layer"] = "ram"
             return data
@@ -307,15 +406,22 @@ class WeatherModule(BaseModule):
                 data = json.loads(row["payload_json"])
                 updated_dt = datetime.fromisoformat(row["updated_at"])
                 is_mock_cache = "模擬資料" in (row["source"] or "") or "離線" in (row["source"] or "")
-                missing_aqi = not data.get("air_quality")
-                if missing_aqi:
+                aqi_obj = data.get("air_quality")
+                aqi_stale = (
+                    not isinstance(aqi_obj, dict)
+                    or aqi_obj.get("schedule_slot") != current_aqi_slot
+                    or "估算備援" in str(aqi_obj.get("source") or "")
+                )
+                if not isinstance(aqi_obj, dict):
                     data["air_quality"] = self._generate_realistic_air_quality(county, town)
-                is_stale = is_mock_cache or missing_aqi or (datetime.now() - updated_dt >= timedelta(minutes=20))
+                data["air_quality"]["update_schedule"] = AQI_SCHEDULE_LABEL
+                now_ref = get_taipei_now() if updated_dt.tzinfo else datetime.now()
+                is_stale = is_mock_cache or aqi_stale or (now_ref - updated_dt >= timedelta(minutes=20))
                 memory_cache.set(ram_key, data, ttl_seconds=1200, persist_disk=False)
                 if is_stale:
                     memory_cache.trigger_background(
                         f"weather_refresh_{loc_key}",
-                        lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key),
+                        lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=aqi_stale),
                     )
                 data["cached"] = True
                 data["cache_layer"] = "disk_sqlite"
@@ -718,8 +824,16 @@ class WeatherModule(BaseModule):
         }
 
     def on_cron_tick(self, now_dt: datetime) -> None:
-        if now_dt.hour == 6 and now_dt.minute == 0:
-            self.get_forecast(force_refresh=True)
+        """排程更新：每日 06:00 與 16:00 準時強制刷新空氣品質（並同步更新天氣預報）。"""
+        if now_dt.hour in AQI_UPDATE_HOURS and now_dt.minute == 0:
+            settings = get_settings()
+            county, town = settings["county"], settings["town"]
+            lat, lng = self._resolve_coordinates(county, town, settings)
+            loc_key = f"{county}_{town}"
+            memory_cache.trigger_background(
+                f"weather_aqi_cron_{loc_key}_{now_dt.strftime('%Y%m%d%H')}",
+                lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=True),
+            )
 
 
 weather_module = WeatherModule()

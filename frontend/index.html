@@ -188,6 +188,32 @@
     </div>
   </div>
 
+  <!-- 三菜一湯完整套餐檢視彈出視窗 (Meal Set Modal) -->
+  <div id="meal-set-modal" class="fixed inset-0 z-50 hidden bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="meal-set-modal-title">
+    <div class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
+      <div class="px-5 sm:px-6 py-4 border-b border-zinc-200/80 dark:border-zinc-800 flex items-start justify-between gap-4">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300" id="meal-set-modal-theme">每日三菜一湯</span>
+            <span class="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums" id="meal-set-modal-meta"></span>
+          </div>
+          <h2 id="meal-set-modal-title" class="text-lg sm:text-xl font-bold tracking-tight mt-1.5 text-zinc-900 dark:text-zinc-50">三菜一湯套餐</h2>
+          <p id="meal-set-modal-subtitle" class="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 mt-0.5"></p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" id="btn-meal-set-modal-fav" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold transition-all hover:bg-rose-50 dark:hover:bg-rose-950/40" title="將整套三菜一湯永久收藏至我的最愛">
+            <i data-lucide="heart" class="w-3.5 h-3.5"></i>
+            <span>收藏整套</span>
+          </button>
+          <button type="button" class="icon-btn" id="btn-close-meal-set-modal" aria-label="關閉套餐視窗">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+      <div class="p-5 sm:p-6 overflow-y-auto custom-scrollbar space-y-5" id="meal-set-modal-body"></div>
+    </div>
+  </div>
+
   <!-- 地點與住家座標設定彈出視窗 (Modal) -->
   <div id="settings-modal" class="fixed inset-0 z-50 hidden bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
     <div class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">

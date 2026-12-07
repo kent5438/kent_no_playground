@@ -102,6 +102,10 @@ export const WeatherWidget = {
         bar: "bg-red-700",
       },
     };
+    const aqiUpdatedStr = aqi.updated_at
+      ? new Date(aqi.updated_at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })
+      : "";
+    const aqiScheduleText = aqi.update_schedule || "每日 06:00、16:00 更新";
     const aqiTheme = aqiThemeMap[aqi.level] || aqiThemeMap.good;
     const aqiBarPct = Math.max(6, Math.min(100, Math.round((Number(aqi.aqi) / 200) * 100)));
 
@@ -206,10 +210,14 @@ export const WeatherWidget = {
                   <div class="flex items-center gap-2 flex-wrap">
                     <span class="text-base sm:text-lg font-extrabold tracking-tight text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5">
                       <i data-lucide="wind" class="w-4 h-4 sm:w-5 sm:h-5 ${aqiTheme.num}"></i>
-                      <span>即時空氣品質</span>
+                      <span>空氣品質監測</span>
                     </span>
                     <span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs sm:text-sm font-bold shadow-sm ${aqiTheme.badge}">
                       ${aqi.label}
+                    </span>
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 dark:bg-zinc-900/80 border border-zinc-200/80 dark:border-zinc-700 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 tabular-nums">
+                      <i data-lucide="clock" class="w-3 h-3"></i>
+                      <span>${aqiScheduleText}${aqiUpdatedStr ? ` · ${aqiUpdatedStr}` : ""}</span>
                     </span>
                   </div>
                   <p class="text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 mt-1 leading-snug">

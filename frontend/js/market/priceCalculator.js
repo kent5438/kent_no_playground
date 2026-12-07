@@ -4,11 +4,15 @@
  */
 import {
   ALIAS_TO_OFFICIAL_MAP,
+  AUCTION_PRICE_BASIS_LABEL,
   BASELINE_TRADING_DAYS,
+  FRUIT_CATEGORY_FALLBACK_RULES,
   KG_TO_CATTY_FACTOR,
   PRICE_STATUS_THRESHOLDS,
   RETAIL_MULTIPLIER_MAX,
   RETAIL_MULTIPLIER_MIN,
+  VARIETY_CODE_REGISTRY,
+  VARIETY_FALLBACK_NOTICE,
   getCommonNameForOfficial,
   getSeasonalCropSet,
   isFruitCrop,
@@ -154,14 +158,15 @@ export function evaluateVendorQuote(vendorPrice, retailMin, retailMax) {
 }
 
 /**
- * 步驟 1：依「交易日期 + 主作物名稱」將多品種以交易量做加權平均合併
- * 回傳輕量結構：{ dates: string[] (由新到舊), dailyByCrop: Record<mainName, DailyEntry[]> }
- * （非常適合作為 localStorage 快取內容，體積小且保留完整 7 日計算精度）
+ * 步驟 1：依「交易日期 + 主作物名稱」將多品種以交易量做加權平均合併，
+ * 同時保留獨立「作物代號 / 作物名稱 (dailyByVariety)」以支援精準品種查詢（如鳳梨-金鑽 B2）與水果大類降級（如鳳梨-其他、蘋果-進口）。
  */
 export function aggregateRawRecordsByDateAndCrop(normalizedRecords = []) {
   const dateSet = new Set();
   // Map key: `${date}__${mainName}`
   const bucketMap = new Map();
+  // Map key: `${date}__${varietyKey}`
+  const varietyBucketMap = new Map();
 
   for (const rec of normalizedRecords) {
     if (!rec || !rec.date || !rec.cropName) continue;
@@ -172,6 +177,11 @@ export function aggregateRawRecordsByDateAndCrop(normalizedRecords = []) {
 
     const { mainName, variety } = splitCropName(rec.cropName);
     if (!mainName || mainName === "休市") continue;
+
+    const cropCode = String(rec.cropCode || "").trim().toUpperCase();
+    const upperPrice = Number(rec.upperPrice) || avgPrice;
+    const middlePrice = Number(rec.middlePrice) || avgPrice;
+    const lowerPrice = Number(rec.lowerPrice) || avgPrice;
 
     dateSet.add(rec.date);
     const key = `${rec.date}__${mainName}`;
@@ -192,19 +202,46 @@ export function aggregateRawRecordsByDateAndCrop(normalizedRecords = []) {
     }
 
     bucket.weightedAvgSum += avgPrice * volume;
-    bucket.weightedUpperSum += (Number(rec.upperPrice) || avgPrice) * volume;
-    bucket.weightedMiddleSum += (Number(rec.middlePrice) || avgPrice) * volume;
-    bucket.weightedLowerSum += (Number(rec.lowerPrice) || avgPrice) * volume;
+    bucket.weightedUpperSum += upperPrice * volume;
+    bucket.weightedMiddleSum += middlePrice * volume;
+    bucket.weightedLowerSum += lowerPrice * volume;
     bucket.totalVolume += volume;
     if (variety) {
       bucket.varieties.add(variety);
     }
     bucket.varietyDetails.push({
+      cropCode,
       rawName: rec.cropName,
       variety: variety || "一般",
       avgPrice: Math.round(avgPrice * 10) / 10,
       volume: Math.round(volume),
     });
+
+    // 同步記錄獨立品種（保留作物代號與上/中/下/平均價）
+    const varietyKey = cropCode ? `${cropCode}::${rec.cropName}` : rec.cropName;
+    const vDayKey = `${rec.date}__${varietyKey}`;
+    let vBucket = varietyBucketMap.get(vDayKey);
+    if (!vBucket) {
+      vBucket = {
+        date: rec.date,
+        varietyKey,
+        cropCode,
+        rawName: rec.cropName,
+        mainName,
+        variety,
+        weightedAvgSum: 0,
+        weightedUpperSum: 0,
+        weightedMiddleSum: 0,
+        weightedLowerSum: 0,
+        totalVolume: 0,
+      };
+      varietyBucketMap.set(vDayKey, vBucket);
+    }
+    vBucket.weightedAvgSum += avgPrice * volume;
+    vBucket.weightedUpperSum += upperPrice * volume;
+    vBucket.weightedMiddleSum += middlePrice * volume;
+    vBucket.weightedLowerSum += lowerPrice * volume;
+    vBucket.totalVolume += volume;
   }
 
   const dates = Array.from(dateSet).sort((a, b) => rocDateToSortKey(b) - rocDateToSortKey(a));
@@ -227,15 +264,42 @@ export function aggregateRawRecordsByDateAndCrop(normalizedRecords = []) {
     dailyByCrop[bucket.mainName].push(entry);
   }
 
-  // 每個作物的日資料依日期由新到舊排序
   for (const mainName of Object.keys(dailyByCrop)) {
     dailyByCrop[mainName].sort((a, b) => rocDateToSortKey(b.d) - rocDateToSortKey(a.d));
+  }
+
+  // 壓縮整理獨立品種日資料（每個品種最多保留近 7 個交易日，兼顧 localStorage 空間與 7 日均價計算）
+  const dailyByVariety = {};
+  for (const vb of varietyBucketMap.values()) {
+    const vol = vb.totalVolume;
+    const entry = {
+      d: vb.date,
+      code: vb.cropCode,
+      raw: vb.rawName,
+      main: vb.mainName,
+      var: vb.variety,
+      avg: Math.round((vb.weightedAvgSum / vol) * 100) / 100,
+      up: Math.round((vb.weightedUpperSum / vol) * 100) / 100,
+      mid: Math.round((vb.weightedMiddleSum / vol) * 100) / 100,
+      low: Math.round((vb.weightedLowerSum / vol) * 100) / 100,
+      vol: Math.round(vol * 10) / 10,
+    };
+    if (!dailyByVariety[vb.varietyKey]) {
+      dailyByVariety[vb.varietyKey] = [];
+    }
+    dailyByVariety[vb.varietyKey].push(entry);
+  }
+
+  for (const vKey of Object.keys(dailyByVariety)) {
+    dailyByVariety[vKey].sort((a, b) => rocDateToSortKey(b.d) - rocDateToSortKey(a.d));
+    dailyByVariety[vKey] = dailyByVariety[vKey].slice(0, BASELINE_TRADING_DAYS);
   }
 
   return {
     dates,
     latestTradeDate: dates[0] || null,
     dailyByCrop,
+    dailyByVariety,
   };
 }
 
@@ -273,6 +337,9 @@ export function buildAnalyzedCrops(aggregatedData, currentMonth = new Date().get
     const commonName = getCommonNameForOfficial(mainName);
 
     results.push({
+      itemKey: mainName,
+      cropCode: "",
+      rawCropName: mainName,
       mainName,
       commonName,
       displayName: commonName ? `${commonName}` : mainName,
@@ -280,7 +347,10 @@ export function buildAnalyzedCrops(aggregatedData, currentMonth = new Date().get
       latestDate: latestTradeDate,
       varieties: latestEntry.vars || [],
       varietyCount: Math.max(1, (latestEntry.vars || []).length),
-      // 公斤價格
+      matchType: "main_crop",
+      isFallbackCategory: false,
+      priceBasisLabel: AUCTION_PRICE_BASIS_LABEL,
+      // 公斤價格（批發市場早市拍賣價）
       avgPricePerKg: pricing.avgPricePerKg,
       upperPricePerKg: Math.round(latestEntry.up * 10) / 10,
       middlePricePerKg: Math.round(latestEntry.mid * 10) / 10,
@@ -289,6 +359,9 @@ export function buildAnalyzedCrops(aggregatedData, currentMonth = new Date().get
       tradingDaysCount: recent7.length,
       // 台斤價格與合理零售區間
       wholesalePerCatty: pricing.wholesalePerCatty,
+      upperPerCatty: Math.max(1, Math.round(latestEntry.up * KG_TO_CATTY_FACTOR)),
+      middlePerCatty: Math.max(1, Math.round(latestEntry.mid * KG_TO_CATTY_FACTOR)),
+      lowerPerCatty: Math.max(1, Math.round(latestEntry.low * KG_TO_CATTY_FACTOR)),
       baseline7dPerCatty,
       retailMin: pricing.retailMin,
       retailMax: pricing.retailMax,
@@ -311,6 +384,80 @@ export function buildAnalyzedCrops(aggregatedData, currentMonth = new Date().get
         catty: Math.max(1, Math.round(r.avg * KG_TO_CATTY_FACTOR)),
         vol: Math.round(r.vol),
       })),
+    });
+  }
+
+  return results;
+}
+
+/**
+ * 步驟 2B：依據獨立品種日資料（dailyByVariety），計算每個具備獨立作物代號／作物名稱品種的當日平均價與上／中／下價
+ */
+export function buildAnalyzedVarieties(aggregatedData, currentMonth = new Date().getMonth() + 1) {
+  const { latestTradeDate, dailyByVariety = {} } = aggregatedData || {};
+  if (!latestTradeDate) return [];
+
+  const seasonalSet = getSeasonalCropSet(currentMonth);
+  const results = [];
+
+  for (const [varietyKey, entries] of Object.entries(dailyByVariety)) {
+    if (!entries || entries.length === 0) continue;
+    // 優先取最新交易日成交，若該特定品種僅在近 3 個交易日有成交也保留供精準比對
+    const latestEntry = entries.find((e) => e.d === latestTradeDate) || entries[0];
+    if (!latestEntry) continue;
+
+    const recent7 = entries.slice(0, BASELINE_TRADING_DAYS);
+    let sumWeightedPrice = 0;
+    let sumVol = 0;
+    for (const dayEntry of recent7) {
+      sumWeightedPrice += dayEntry.avg * dayEntry.vol;
+      sumVol += dayEntry.vol;
+    }
+    const baseline7dPerKg = sumVol > 0 ? sumWeightedPrice / sumVol : latestEntry.avg;
+    const baseline7dPerCatty = Math.max(1, Math.round(baseline7dPerKg * KG_TO_CATTY_FACTOR));
+
+    const pricing = calculateCattyAndRetailRange(latestEntry.avg);
+    const statusInfo = evaluatePriceStatus(latestEntry.avg, baseline7dPerKg);
+    const mainName = latestEntry.main || splitCropName(latestEntry.raw).mainName;
+    const commonName = getCommonNameForOfficial(mainName);
+
+    results.push({
+      itemKey: `var:${varietyKey}`,
+      cropCode: String(latestEntry.code || "").trim().toUpperCase(),
+      rawCropName: latestEntry.raw,
+      mainName,
+      variety: latestEntry.var || "",
+      commonName,
+      displayName: latestEntry.raw,
+      officialName: latestEntry.raw,
+      latestDate: latestEntry.d,
+      varieties: latestEntry.var ? [latestEntry.var] : [],
+      varietyCount: 1,
+      matchType: "exact_variety",
+      isFallbackCategory: false,
+      priceBasisLabel: AUCTION_PRICE_BASIS_LABEL,
+      avgPricePerKg: pricing.avgPricePerKg,
+      upperPricePerKg: Math.round(latestEntry.up * 10) / 10,
+      middlePricePerKg: Math.round(latestEntry.mid * 10) / 10,
+      lowerPricePerKg: Math.round(latestEntry.low * 10) / 10,
+      baseline7dPerKg: Math.round(baseline7dPerKg * 10) / 10,
+      tradingDaysCount: recent7.length,
+      wholesalePerCatty: pricing.wholesalePerCatty,
+      upperPerCatty: Math.max(1, Math.round(latestEntry.up * KG_TO_CATTY_FACTOR)),
+      middlePerCatty: Math.max(1, Math.round(latestEntry.mid * KG_TO_CATTY_FACTOR)),
+      lowerPerCatty: Math.max(1, Math.round(latestEntry.low * KG_TO_CATTY_FACTOR)),
+      baseline7dPerCatty,
+      retailMin: pricing.retailMin,
+      retailMax: pricing.retailMax,
+      totalVolume: Math.round(latestEntry.vol),
+      status: statusInfo.status,
+      diffPercent: statusInfo.diffPercent,
+      diffRounded: statusInfo.diffRounded,
+      badgeText: statusInfo.badgeText,
+      shortTrendText: statusInfo.shortTrendText,
+      isSeasonal: seasonalSet.has(mainName),
+      isFruit: isFruitCrop(mainName),
+      isSpice: isSpiceCrop(mainName),
     });
   }
 
@@ -378,24 +525,222 @@ export function selectTopSeasonalPicks(analyzedCrops = [], limit = 5) {
   return topList;
 }
 
+/** 建立水果大類降級替代結果項目，附上法定/規格提示文案與批發早市基準標註 */
+function wrapAsFallbackCategoryItem(baseItem, requestedQuery, categoryLabel = "") {
+  return {
+    ...baseItem,
+    itemKey: `fallback:${requestedQuery}:${baseItem.itemKey || baseItem.officialName}`,
+    matchType: "fallback_category",
+    isFallbackCategory: true,
+    requestedQuery,
+    fallbackCategoryLabel: categoryLabel || `${baseItem.mainName || baseItem.officialName}大類`,
+    fallbackNotice: VARIETY_FALLBACK_NOTICE,
+    priceBasisLabel: AUCTION_PRICE_BASIS_LABEL,
+  };
+}
+
+/** 依照大類名稱清單優先尋找通用替代品種（如「鳳梨-其他」、「蘋果-進口」），無則降級至主作物大類 */
+function resolveFruitFallbackCandidates({
+  preferredGenericNames = [],
+  mainNames = [],
+  analyzedVarieties = [],
+  analyzedCrops = [],
+  requestedQuery = "",
+  categoryLabel = "",
+}) {
+  const picked = [];
+  const usedKeys = new Set();
+
+  // 1. 優先精準抓取「鳳梨-其他」、「蘋果-進口」等通用大類細項
+  for (const targetName of preferredGenericNames) {
+    const found = analyzedVarieties.find(
+      (v) =>
+        v.rawCropName === targetName ||
+        v.rawCropName.includes(targetName)
+    );
+    if (found && !usedKeys.has(found.rawCropName)) {
+      usedKeys.add(found.rawCropName);
+      picked.push(wrapAsFallbackCategoryItem(found, requestedQuery, categoryLabel));
+    }
+  }
+
+  // 2. 若市場當日無「-其他 / -進口」獨立列，則改抓該水果主類別（如 鳳梨、蘋果、洋香瓜）
+  if (picked.length === 0) {
+    for (const mainName of mainNames) {
+      const foundCrop = analyzedCrops.find((c) => c.officialName === mainName || c.mainName === mainName);
+      if (foundCrop && !usedKeys.has(foundCrop.officialName)) {
+        usedKeys.add(foundCrop.officialName);
+        picked.push(wrapAsFallbackCategoryItem(foundCrop, requestedQuery, categoryLabel));
+      }
+    }
+  }
+
+  // 3. 若仍無（例如非產季水果或泛指「新品種水果」），從該市場現有水果中挑選最具代表性的大類通用資料（優先「其他/進口」，次優先交易量最高之當日水果）
+  if (picked.length === 0) {
+    const genericFruitVars = analyzedVarieties
+      .filter((v) => v.isFruit && (v.rawCropName.includes("其他") || v.rawCropName.includes("進口")))
+      .sort((a, b) => b.totalVolume - a.totalVolume);
+    if (genericFruitVars.length > 0) {
+      genericFruitVars.slice(0, 2).forEach((v) => {
+        picked.push(wrapAsFallbackCategoryItem(v, requestedQuery, categoryLabel || `${v.mainName}大類`));
+      });
+    } else {
+      const topFruits = analyzedCrops
+        .filter((c) => c.isFruit)
+        .sort((a, b) => b.totalVolume - a.totalVolume)
+        .slice(0, 2);
+      topFruits.forEach((c) => {
+        picked.push(wrapAsFallbackCategoryItem(c, requestedQuery, categoryLabel || `${c.mainName}大類`));
+      });
+    }
+  }
+
+  return picked.slice(0, 3);
+}
+
 /**
- * 區塊 B：俗名自動轉換與即時蔬果搜尋
- * 回傳：{ query, matchedAlias, mappedOfficialNames, results }
+ * 區塊 B：品種代碼精準比對 + 俗名自動轉換 + 查無品種自動降級水果大類
+ * 回傳：{ query, matchedAlias, matchedVarietyRule, isFallbackMode, fallbackCategoryLabel, mappedOfficialNames, results }
  */
-export function searchCropsWithAlias(analyzedCrops = [], rawQuery = "") {
+export function searchCropsWithAlias(analyzedCrops = [], rawQuery = "", analyzedVarieties = []) {
   const query = String(rawQuery || "").trim();
   if (!query) {
     return {
       query: "",
       matchedAlias: null,
+      matchedVarietyRule: null,
+      isFallbackMode: false,
+      fallbackCategoryLabel: null,
       mappedOfficialNames: [],
       results: [],
     };
   }
 
   const lowerQuery = query.toLowerCase();
+  const upperQuery = query.toUpperCase();
 
-  // 1. 先檢查完全符合或包含之台灣俗名對照表
+  // ========================================================
+  // 階段 1：【品種代碼對照】先精準比對獨立作物代號 (CropCode) 或獨立品種名稱 (CropName)
+  // ========================================================
+  // 1A. 直接輸入作物代號（例如 "B2", "R1", "Q1", "P1"）
+  const directCodeMatches = analyzedVarieties.filter(
+    (v) => v.cropCode && v.cropCode === upperQuery
+  );
+  if (directCodeMatches.length > 0) {
+    return {
+      query,
+      matchedAlias: null,
+      matchedVarietyRule: {
+        label: `作物代號 ${upperQuery}`,
+        cropCode: upperQuery,
+      },
+      isFallbackMode: false,
+      fallbackCategoryLabel: null,
+      mappedOfficialNames: directCodeMatches.map((v) => v.rawCropName),
+      results: directCodeMatches.slice(0, 6),
+    };
+  }
+
+  // 1B. 比對 VARIETY_CODE_REGISTRY（例如「金鑽鳳梨」、「鳳梨-金鑽」、「哈密瓜-卡蜜拉」、「芒果-愛文」）
+  const matchedRegistry = VARIETY_CODE_REGISTRY.find((rule) =>
+    rule.keywords.some((kw) => {
+      const kwLower = kw.toLowerCase();
+      return lowerQuery === kwLower || lowerQuery.includes(kwLower) || (lowerQuery.length >= 2 && kwLower.includes(lowerQuery) && lowerQuery !== rule.mainName.toLowerCase());
+    })
+  );
+
+  if (matchedRegistry) {
+    const exactVarietyMatches = analyzedVarieties.filter((v) => {
+      const codeHit =
+        v.cropCode &&
+        matchedRegistry.cropCodes.some((code) => v.cropCode === code.toUpperCase());
+      const nameHit = matchedRegistry.cropNamePatterns.some((pat) =>
+        v.rawCropName.includes(pat)
+      );
+      // 針對卡蜜拉等可能無專屬代碼的品種，優先要求名稱命中，避免誤配到其他 W1 品種
+      if (matchedRegistry.id === "melon_kamila") {
+        return nameHit;
+      }
+      return codeHit || nameHit;
+    });
+
+    if (exactVarietyMatches.length > 0) {
+      // 優先排序：名稱＋代碼雙命中 > 代碼命中 > 名稱命中 > 交易量高
+      const sortedExact = [...exactVarietyMatches]
+        .map((v) => ({
+          ...v,
+          displayName: matchedRegistry.displayName || v.rawCropName,
+          matchedByCode: Boolean(
+            v.cropCode && matchedRegistry.cropCodes.includes(v.cropCode)
+          ),
+          matchType: "exact_variety",
+          isFallbackCategory: false,
+          priceBasisLabel: AUCTION_PRICE_BASIS_LABEL,
+        }))
+        .sort((a, b) => (b.matchedByCode ? 1 : 0) - (a.matchedByCode ? 1 : 0) || b.totalVolume - a.totalVolume);
+
+      return {
+        query,
+        matchedAlias: null,
+        matchedVarietyRule: {
+          label: `${matchedRegistry.displayName}${sortedExact[0].cropCode ? `（代號 ${sortedExact[0].cropCode}）` : ""}`,
+          cropCode: sortedExact[0].cropCode || matchedRegistry.cropCodes[0] || "",
+        },
+        isFallbackMode: false,
+        fallbackCategoryLabel: null,
+        mappedOfficialNames: sortedExact.map((v) => v.rawCropName),
+        results: sortedExact.slice(0, 6),
+      };
+    }
+
+    // 該獨立品種今日無成交（例如非產季或尚無獨立代碼）→ 立即降級抓取該水果大類通用資料
+    const fallbackItems = resolveFruitFallbackCandidates({
+      preferredGenericNames: matchedRegistry.fallbackCropNames,
+      mainNames: [matchedRegistry.fallbackMainName || matchedRegistry.mainName],
+      analyzedVarieties,
+      analyzedCrops,
+      requestedQuery: query,
+      categoryLabel: `${matchedRegistry.mainName}大類`,
+    });
+
+    if (fallbackItems.length > 0) {
+      return {
+        query,
+        matchedAlias: null,
+        matchedVarietyRule: null,
+        isFallbackMode: true,
+        fallbackCategoryLabel: `${matchedRegistry.mainName}大類`,
+        mappedOfficialNames: fallbackItems.map((i) => i.rawCropName || i.officialName),
+        results: fallbackItems,
+      };
+    }
+  }
+
+  // 1C. 直接精準比對 API 回傳之完整「主作物-品種」名稱（例如使用者輸入「鳳梨-金鑽」、「鳳梨-其他」、「蘋果-進口」）
+  if (query.includes("-") || query.includes("－")) {
+    const normalizedDash = query.replace(/－/g, "-");
+    const exactRawMatches = analyzedVarieties.filter(
+      (v) => v.rawCropName === normalizedDash || v.rawCropName.includes(normalizedDash)
+    );
+    if (exactRawMatches.length > 0) {
+      return {
+        query,
+        matchedAlias: null,
+        matchedVarietyRule: {
+          label: `${exactRawMatches[0].rawCropName}${exactRawMatches[0].cropCode ? `（代號 ${exactRawMatches[0].cropCode}）` : ""}`,
+          cropCode: exactRawMatches[0].cropCode || "",
+        },
+        isFallbackMode: false,
+        fallbackCategoryLabel: null,
+        mappedOfficialNames: exactRawMatches.map((v) => v.rawCropName),
+        results: exactRawMatches.slice(0, 6),
+      };
+    }
+  }
+
+  // ========================================================
+  // 階段 2：既有台灣俗名轉換與主作物／品種比對
+  // ========================================================
   let matchedAlias = null;
   let mappedOfficialNames = [];
 
@@ -403,7 +748,6 @@ export function searchCropsWithAlias(analyzedCrops = [], rawQuery = "") {
     matchedAlias = query;
     mappedOfficialNames = [...ALIAS_TO_OFFICIAL_MAP[query]];
   } else {
-    // 嘗試不分大小寫比對（例如 a菜 / A菜）
     for (const [alias, targets] of Object.entries(ALIAS_TO_OFFICIAL_MAP)) {
       if (alias.toLowerCase() === lowerQuery) {
         matchedAlias = alias;
@@ -413,7 +757,6 @@ export function searchCropsWithAlias(analyzedCrops = [], rawQuery = "") {
     }
   }
 
-  // 若非精確俗名，檢查部分俗名命中（如輸入「高麗」命中「高麗菜」）
   if (!matchedAlias && query.length >= 2) {
     const partialTargets = new Set();
     for (const [alias, targets] of Object.entries(ALIAS_TO_OFFICIAL_MAP)) {
@@ -427,7 +770,29 @@ export function searchCropsWithAlias(analyzedCrops = [], rawQuery = "") {
     }
   }
 
-  // 2. 評分篩選所有作物（支援主作物名、俗名、品種名比對）
+  // 先檢查是否精準命中單一品種名稱（例如直接輸入某個存在於市場的品種後綴）
+  const matchedSpecificVarieties = analyzedVarieties.filter(
+    (v) =>
+      v.rawCropName.toLowerCase() === lowerQuery ||
+      (v.variety && v.variety.toLowerCase() === lowerQuery)
+  );
+  if (matchedSpecificVarieties.length > 0 && !ALIAS_TO_OFFICIAL_MAP[query]) {
+    const sortedVars = [...matchedSpecificVarieties].sort((a, b) => b.totalVolume - a.totalVolume);
+    return {
+      query,
+      matchedAlias: null,
+      matchedVarietyRule: {
+        label: `${sortedVars[0].rawCropName}${sortedVars[0].cropCode ? `（代號 ${sortedVars[0].cropCode}）` : ""}`,
+        cropCode: sortedVars[0].cropCode || "",
+      },
+      isFallbackMode: false,
+      fallbackCategoryLabel: null,
+      mappedOfficialNames: sortedVars.map((v) => v.rawCropName),
+      results: sortedVars.slice(0, 6),
+    };
+  }
+
+  // 評分篩選所有主作物
   const scoredMatches = [];
   for (const crop of analyzedCrops) {
     let score = 0;
@@ -435,7 +800,6 @@ export function searchCropsWithAlias(analyzedCrops = [], rawQuery = "") {
     const commonLower = (crop.commonName || "").toLowerCase();
     const varietiesJoined = (crop.varieties || []).join(" ").toLowerCase();
 
-    // 俗名映射精準命中最高分
     if (mappedOfficialNames.length > 0) {
       if (mappedOfficialNames.some((t) => crop.officialName === t)) {
         score += 120;
@@ -450,19 +814,16 @@ export function searchCropsWithAlias(analyzedCrops = [], rawQuery = "") {
       }
     }
 
-    // 直接命中正式名稱
     if (officialLower === lowerQuery) {
       score += 130;
     } else if (officialLower.includes(lowerQuery)) {
       score += 90;
     }
 
-    // 命中俗名欄位
     if (commonLower && commonLower.includes(lowerQuery)) {
       score += 80;
     }
 
-    // 命中品種後綴（如輸入「大陸妹」、「初秋」、「愛文」）
     if (varietiesJoined && varietiesJoined.includes(lowerQuery)) {
       score += 75;
     }
@@ -477,18 +838,97 @@ export function searchCropsWithAlias(analyzedCrops = [], rawQuery = "") {
     return b.crop.totalVolume - a.crop.totalVolume;
   });
 
-  // 只有在俗名真的跟官方名不同時，才顯示「已自動對應」提示
-  const effectiveAlias =
-    matchedAlias &&
-    mappedOfficialNames.some((official) => official !== matchedAlias)
-      ? matchedAlias
-      : null;
+  if (scoredMatches.length > 0) {
+    const effectiveAlias =
+      matchedAlias &&
+      mappedOfficialNames.some((official) => official !== matchedAlias)
+        ? matchedAlias
+        : null;
+
+    return {
+      query,
+      matchedAlias: effectiveAlias,
+      matchedVarietyRule: null,
+      isFallbackMode: false,
+      fallbackCategoryLabel: null,
+      mappedOfficialNames,
+      results: scoredMatches.map((m) => m.crop).slice(0, 12),
+    };
+  }
+
+  // ========================================================
+  // 階段 3：【查無品種的降級處理】
+  // 搜尋新興品種、進口細分品種，或 API 中無獨立代號的品項（包含「新品種水果」）
+  // → 自動降級抓取該水果大類的通用資料（如「鳳梨-其他」或「蘋果-進口」）
+  // ========================================================
+  const matchedFallbackRule = FRUIT_CATEGORY_FALLBACK_RULES.find((rule) =>
+    rule.triggers.some((t) => lowerQuery.includes(t.toLowerCase()) || t.toLowerCase().includes(lowerQuery))
+  );
+
+  if (matchedFallbackRule) {
+    const fallbackItems = resolveFruitFallbackCandidates({
+      preferredGenericNames: matchedFallbackRule.preferredGenericNames,
+      mainNames: matchedFallbackRule.mainNames,
+      analyzedVarieties,
+      analyzedCrops,
+      requestedQuery: query,
+      categoryLabel: matchedFallbackRule.categoryLabel,
+    });
+
+    if (fallbackItems.length > 0) {
+      return {
+        query,
+        matchedAlias: null,
+        matchedVarietyRule: null,
+        isFallbackMode: true,
+        fallbackCategoryLabel: matchedFallbackRule.categoryLabel,
+        mappedOfficialNames: fallbackItems.map((i) => i.rawCropName || i.officialName),
+        results: fallbackItems,
+      };
+    }
+  }
+
+  // 若輸入看起來像新品種/進口品種或包含水果關鍵字但不在上方列表，也自動提供水果大類通用批發參考
+  const looksLikeEmergingVariety =
+    query.includes("新品") ||
+    query.includes("進口") ||
+    query.includes("品種") ||
+    query.includes("果") ||
+    query.includes("莓") ||
+    query.includes("瓜") ||
+    query.includes("桃") ||
+    query.includes("柑");
+
+  if (looksLikeEmergingVariety) {
+    const fallbackItems = resolveFruitFallbackCandidates({
+      preferredGenericNames: ["鳳梨-其他", "蘋果-進口"],
+      mainNames: ["鳳梨", "蘋果", "番石榴", "蓮霧"],
+      analyzedVarieties,
+      analyzedCrops,
+      requestedQuery: query,
+      categoryLabel: "水果大類通用參考",
+    });
+    if (fallbackItems.length > 0) {
+      return {
+        query,
+        matchedAlias: null,
+        matchedVarietyRule: null,
+        isFallbackMode: true,
+        fallbackCategoryLabel: "水果大類通用參考",
+        mappedOfficialNames: fallbackItems.map((i) => i.rawCropName || i.officialName),
+        results: fallbackItems,
+      };
+    }
+  }
 
   return {
     query,
-    matchedAlias: effectiveAlias,
+    matchedAlias: null,
+    matchedVarietyRule: null,
+    isFallbackMode: false,
+    fallbackCategoryLabel: null,
     mappedOfficialNames,
-    results: scoredMatches.map((m) => m.crop).slice(0, 12),
+    results: [],
   };
 }
 

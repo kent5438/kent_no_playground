@@ -18,7 +18,22 @@ from typing import Dict, Any, List, Optional
 
 from backend.core.config import Config
 from backend.core.database import get_db, cleanup_previous_days
+from backend.core.llm import call_llm_json, normalize_thinking_level
 from backend.core.module_registry import BaseModule
+from backend.modules.recipes.soup_and_veg_bank import (
+    HOME_SOUP_RECIPE_BANK,
+    HOME_VEG_RECIPE_BANK,
+)
+from backend.modules.recipes.meal_set_engine import (
+    is_soup_recipe,
+    is_veg_recipe,
+    classify_dish_role,
+    make_meal_set_key,
+    normalize_meal_set,
+    generate_daily_meal_set_via_llm,
+    build_from_favorites_via_llm,
+    generate_meal_set_local,
+)
 
 SCHEDULE_SLOTS = ["06:00", "08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00"]
 
@@ -629,8 +644,8 @@ HOME_COOKING_RECIPE_BANK: List[Dict[str, Any]] = [
 
 class RecipesModule(BaseModule):
     module_id = "recipes"
-    name = "每兩小時自煮正餐推薦與歷史紀錄"
-    description = "每日 06:00 起每 2 小時自動生成 5 道家常下飯正餐（避免連續兩輪重複），提供詳細 2 人份食譜、輸入食材產出食譜、永久我的最愛收藏與今日歷史紀錄時間軸。"
+    name = "每兩小時自煮正餐與三菜一湯"
+    description = "每日 06:00 起每 2 小時自動推薦 4 菜 1 湯（可切換純湯品/家常菜）、每日三菜一湯整體食譜與備菜順序、從我的最愛組合三菜一湯、食材製譜與永久收藏。"
 
     def get_current_slot_label(self, now_dt: Optional[datetime] = None) -> str:
         now_dt = now_dt or datetime.now()
@@ -674,15 +689,25 @@ class RecipesModule(BaseModule):
         except Exception:
             prep_min = 18
 
+        dish_type = str(raw.get("dish_type") or "").strip().lower()
+        if not dish_type:
+            if is_soup_recipe(raw):
+                dish_type = "soup"
+            elif is_veg_recipe(raw):
+                dish_type = "veg"
+            else:
+                dish_type = "dish"
+
         normalized = {
             "id": str(raw.get("id") or f"custom-{uuid.uuid4().hex[:8]}"),
             "title": title,
             "subtitle": str(raw.get("subtitle") or "家常下飯、香氣十足的自煮料理").strip(),
-            "category": str(raw.get("category") or "家常料理").strip(),
-            "tags": _norm_str_list(raw.get("tags")) or ["家常自煮", "下飯料理"],
+            "category": str(raw.get("category") or ("家常湯品" if dish_type == "soup" else "家常料理")).strip(),
+            "dish_type": dish_type,
+            "tags": _norm_str_list(raw.get("tags")) or (["暖胃湯品", "家常湯品"] if dish_type == "soup" else ["家常自煮", "下飯料理"]),
             "prep_time_min": max(5, min(180, prep_min)),
             "servings": str(raw.get("servings") or fallback_servings).strip(),
-            "calories_per_serving": str(raw.get("calories_per_serving") or "340 kcal").strip(),
+            "calories_per_serving": str(raw.get("calories_per_serving") or ("195 kcal" if dish_type == "soup" else "340 kcal")).strip(),
             "difficulty": str(raw.get("difficulty") or "簡單").strip(),
             "ingredients": _norm_items(raw.get("ingredients")),
             "seasonings": _norm_items(raw.get("seasonings")),
@@ -691,13 +716,17 @@ class RecipesModule(BaseModule):
         }
         if raw.get("matched_ingredients"):
             normalized["matched_ingredients"] = _norm_str_list(raw.get("matched_ingredients"))
+        if raw.get("role"):
+            normalized["role"] = str(raw.get("role")).strip()
+        if "from_favorite" in raw:
+            normalized["from_favorite"] = bool(raw.get("from_favorite"))
         return normalized
 
     def get_dashboard_data(self, force_generate_new: bool = False) -> Dict[str, Any]:
         now = datetime.now()
         today_str = now.strftime("%Y-%m-%d")
 
-        # 確保隔日自動清理前一天以前的歷史紀錄（不會清理 favorite_recipes）
+        # 確保隔日自動清理前一天以前的歷史紀錄（不會清理 favorite_recipes / favorite_meal_sets）
         cleanup_previous_days(today_str)
 
         if force_generate_new:
@@ -731,17 +760,22 @@ class RecipesModule(BaseModule):
 
         batches = []
         for r in rows:
+            raw_list = json.loads(r["recipes_json"])
             batches.append({
                 "batch_id": r["id"],
                 "date": r["date_str"],
                 "slot_time": r["slot_time"],
-                "recipes": json.loads(r["recipes_json"]),
+                "recipes": [self._normalize_recipe(item) for item in raw_list],
                 "source": r["source"],
                 "created_at": r["created_at"],
             })
 
         favorites = self.list_favorites()
         favorite_keys = [f["recipe_key"] for f in favorites]
+        favorite_meal_sets = self.list_favorite_meal_sets()
+        favorite_meal_set_keys = [m["set_key"] for m in favorite_meal_sets]
+        daily_meal_set = self.get_today_meal_set(force_regenerate=False)
+        custom_meal_sets = self.list_custom_meal_sets(limit=6)
         custom_batches = self.list_custom_batches(limit=8)
         user_ingredients = self.list_user_ingredients()
         latest_batch = batches[0] if batches else None
@@ -749,17 +783,25 @@ class RecipesModule(BaseModule):
         return {
             "date": today_str,
             "current_slot": self.get_current_slot_label(now),
-            "schedule_interval": "每日 06:00 起，每 2 小時更新一輪 (06:00 ~ 22:00)，每日 00:00 自動清空前日紀錄（我的最愛永久保留）",
+            "schedule_interval": "每日 06:00 起，每 2 小時更新一輪 (4 菜 1 湯)，每日 00:00 自動清空前日紀錄（我的最愛永久保留）",
             "latest": latest_batch,
             "history": batches,
             "total_batches_today": len(batches),
+            "daily_meal_set": daily_meal_set,
+            "custom_meal_sets": custom_meal_sets,
+            "latest_favorite_meal_set": custom_meal_sets[0] if custom_meal_sets else None,
             "favorites": favorites,
             "favorite_keys": favorite_keys,
             "total_favorites": len(favorites),
+            "favorite_meal_sets": favorite_meal_sets,
+            "favorite_meal_set_keys": favorite_meal_set_keys,
+            "total_favorite_meal_sets": len(favorite_meal_sets),
             "user_ingredients": user_ingredients,
             "custom_batches": custom_batches,
             "latest_custom": custom_batches[0] if custom_batches else None,
             "llm_enabled": Config.has_valid_key(Config.LLM_API_KEY),
+            "llm_model": Config.LLM_MODEL,
+            "llm_thinking_level": normalize_thinking_level(Config.LLM_THINKING_LEVEL),
         }
 
     # ==========================================================
@@ -1052,7 +1094,8 @@ class RecipesModule(BaseModule):
                 count=count,
             )
             if recipes:
-                source = f"LLM 食材專屬食譜研發 ({Config.LLM_MODEL})"
+                level = normalize_thinking_level(Config.LLM_THINKING_LEVEL)
+                source = f"LLM 食材專屬食譜研發 ({Config.LLM_MODEL} · {level})"
 
         if not recipes:
             recipes = self._generate_from_ingredients_local(
@@ -1118,18 +1161,25 @@ class RecipesModule(BaseModule):
         preference: str,
         count: int = 3,
     ) -> Optional[List[Dict[str, Any]]]:
-        """串接 Gemini / OpenAI 相容 API 依據使用者輸入食材產出專屬食譜 JSON。"""
+        """串接 Gemini (含 thinkingConfig) / OpenAI 相容 API 依據使用者輸入食材產出專屬食譜 JSON。"""
         try:
             ing_str = "、".join(ingredients_list)
-            pref_clause = f"風格/口感偏好：{preference}。" if preference else "風格：台灣家常、下飯好上手。"
+            is_pure_soup = "家常湯品" in preference or "暖胃燉湯" in preference or preference.strip() == "湯品"
+            if is_pure_soup:
+                pref_clause = "風格指定：請全部設計為「台灣家常暖胃湯品」（共 3 道不同風味湯底，例如清燉甘甜、薑絲快湯、味噌/蒜香湯），category 請填「家常湯品」、dish_type 填「soup」。"
+            elif preference:
+                pref_clause = f"風格/口感偏好：{preference}。"
+            else:
+                pref_clause = "風格：台灣家常、下飯好上手（若食材適合煮湯，可包含 1 道暖胃湯品）。"
+
             prompt = (
                 f"使用者目前手邊有以下食材：{ing_str}。\n"
-                f"請以這些食材為核心主角，設計 {count} 道風格各異的台灣家常自煮正餐料理（份量：{servings}）。\n"
+                f"請以這些食材為核心主角，設計 {count} 道風格各異的台灣家常自煮料理（份量：{servings}）。\n"
                 f"{pref_clause}\n"
                 "可搭配台灣家庭廚房常見基本辛香料與調味料（蔥、薑、蒜、醬油、米酒、油、鹽、糖、胡椒、太白粉等），"
-                "但每道菜都必須明確運用使用者輸入的主要食材，並在步驟中寫清楚處理方式與火候。\n"
+                "但每道料理都必須明確運用使用者輸入的主要食材，並在步驟中寫清楚處理方式與火候。\n"
                 "請回傳純 JSON Array（不要加任何說明文字），每個元素包含：\n"
-                "id, title, subtitle, category, tags(字串陣列), prep_time_min(整數), "
+                "id, title, subtitle, category, dish_type('dish'|'soup'|'veg'), tags(字串陣列), prep_time_min(整數), "
                 f"servings('{servings}'), calories_per_serving, difficulty('簡單'|'適中'), "
                 "matched_ingredients(字串陣列，列出本道料理使用到哪些使用者輸入食材), "
                 "ingredients(物件陣列，含 name 與精確克數/顆數 amount), "
@@ -1137,53 +1187,12 @@ class RecipesModule(BaseModule):
                 "steps(條列式字串陣列，4-6 步), fire_tips(主廚火候小撇步字串)。"
             )
 
-            provider = (Config.LLM_PROVIDER or "gemini").lower()
-            text = ""
-
-            if provider == "openai":
-                url = "https://api.openai.com/v1/chat/completions"
-                payload = {
-                    "model": Config.LLM_MODEL or "gpt-4o-mini",
-                    "messages": [
-                        {"role": "system", "content": "你是專業台灣家常料理主廚，請只回傳合法 JSON Array。"},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "temperature": 0.7,
-                }
-                req = urllib.request.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={
-                        "Content-Type": "application/json",
-                        "Authorization": f"Bearer {Config.LLM_API_KEY}",
-                    },
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    result = json.loads(resp.read().decode("utf-8"))
-                    text = result["choices"][0]["message"]["content"]
-            else:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{Config.LLM_MODEL}:generateContent?key={Config.LLM_API_KEY}"
-                payload = {
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                }
-                req = urllib.request.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    result = json.loads(resp.read().decode("utf-8"))
-                    text = result["candidates"][0]["content"]["parts"][0]["text"]
-
-            cleaned_text = text.strip()
-            if cleaned_text.startswith("```"):
-                cleaned_text = re.sub(r"^```(?:json)?\s*", "", cleaned_text)
-                cleaned_text = re.sub(r"\s*```$", "", cleaned_text)
-
-            parsed = json.loads(cleaned_text)
+            parsed = call_llm_json(
+                prompt,
+                system_instruction="你是專業台灣家常料理主廚，請只回傳合法 JSON Array。",
+                thinking_level=Config.LLM_THINKING_LEVEL,
+                timeout=40.0,
+            )
             if isinstance(parsed, dict) and isinstance(parsed.get("recipes"), list):
                 parsed = parsed["recipes"]
             if isinstance(parsed, list) and len(parsed) >= 1:
@@ -1238,9 +1247,15 @@ class RecipesModule(BaseModule):
         non_aromatics = [x for x in ingredients_list if x not in AROMATIC_KEYWORDS]
         core_inputs = non_aromatics or ingredients_list
 
-        # Step 1: 檢查精選家常食譜庫是否有高度匹配的經典料理
+        # Step 1: 檢查精選家常食譜庫（含湯品與時蔬）是否有高度匹配的經典料理
+        is_pure_soup_pref = "家常湯品" in preference or "暖胃燉湯" in preference or preference.strip() == "湯品"
+        candidate_bank = (
+            HOME_SOUP_RECIPE_BANK
+            if is_pure_soup_pref
+            else (HOME_COOKING_RECIPE_BANK + HOME_SOUP_RECIPE_BANK + HOME_VEG_RECIPE_BANK)
+        )
         scored_bank = []
-        for recipe in HOME_COOKING_RECIPE_BANK:
+        for recipe in candidate_bank:
             recipe_text = recipe["title"] + " " + " ".join(i["name"] for i in recipe.get("ingredients", []))
             matched = []
             core_matched = 0
@@ -1506,6 +1521,102 @@ class RecipesModule(BaseModule):
             "fire_tips": "火候小撇步：燉煮時「先大火煮滾去浮沫，再轉中小火加蓋慢煨」，食材才會軟嫩不散且湯汁清甜濃郁；葉菜類務必最後 2 分鐘再放才不會變黃！",
         }
 
+        # 若使用者指定「家常湯品 / 暖胃燉湯」，改以三種不同風味的純湯品呈現
+        if "家常湯品" in preference or "暖胃燉湯" in preference or preference.strip() == "湯品":
+            clear_soup = {
+                "id": f"ing-soup-clear-{uuid.uuid4().hex[:6]}",
+                "title": f"老薑清燉{short_name}鮮甜湯",
+                "subtitle": f"原汁原味清燉{primary_name}，湯頭清澈回甘又暖胃",
+                "category": "家常湯品",
+                "dish_type": "soup",
+                "tags": ["暖胃湯品", "食材客製", "清甜回甘"],
+                "prep_time_min": 22,
+                "servings": servings,
+                "calories_per_serving": "195 kcal",
+                "difficulty": "簡單",
+                "matched_ingredients": list(ingredients_list),
+                "ingredients": _build_base_ings([
+                    {"key": "薑", "name": "老薑（切片）", "amount": "4 片（約 15 克）"},
+                    {"key": "蔥", "name": "青蔥或芹菜珠（提香用）", "amount": "15 克"},
+                ]),
+                "seasonings": [
+                    {"name": "清水", "amount": "750 ml"},
+                    {"name": "米酒", "amount": "1 大匙（15 ml）"},
+                    {"name": "鹽巴", "amount": "1/2 茶匙（依口味微調）"},
+                    {"name": "白胡椒粉", "amount": "1/4 茶匙"},
+                    {"name": "香油", "amount": "數滴"},
+                ],
+                "steps": [
+                    f"將「{'、'.join(ingredients_list)}」洗淨切塊；若有肉類或排骨先冷水下鍋汆燙去血水後沖淨。",
+                    "湯鍋注入 750ml 清水、老薑片、米酒與耐煮主食材，大火煮滾後撈除表面浮沫。",
+                    "轉小火加蓋慢燉 15~18 分鐘，讓食材自然鮮甜釋放進湯頭。",
+                    "最後 3 分鐘加入易熟蔬菜或嫩食材煮滾，加鹽、白胡椒粉調味並撒上蔥花或芹菜珠起鍋。",
+                ],
+                "fire_tips": "火候小撇步：清燉湯品全程「小火微滾」最能保持湯頭清澈不混濁，鹽巴最後起鍋前再放最能提鮮！",
+            }
+            garlic_soup = {
+                "id": f"ing-soup-garlic-{uuid.uuid4().hex[:6]}",
+                "title": f"蒜香胡椒{short_name}暖身快湯",
+                "subtitle": "拍蒜與胡椒辛香開胃，15 分鐘就能喝到熱騰騰家常湯",
+                "category": "家常湯品",
+                "dish_type": "soup",
+                "tags": ["暖胃湯品", "食材客製", "15分鐘快湯"],
+                "prep_time_min": 15,
+                "servings": servings,
+                "calories_per_serving": "205 kcal",
+                "difficulty": "簡單",
+                "matched_ingredients": list(ingredients_list),
+                "ingredients": _build_base_ings([
+                    {"key": "蒜", "name": "蒜頭（整瓣拍裂去皮）", "amount": "5 瓣"},
+                    {"key": "蔥", "name": "蔥花", "amount": "15 克"},
+                ]),
+                "seasonings": [
+                    {"name": "食用油", "amount": "1 茶匙（5 ml）"},
+                    {"name": "清水或高湯", "amount": "700 ml"},
+                    {"name": "米酒", "amount": "1 大匙（15 ml）"},
+                    {"name": "鹽巴", "amount": "1/2 茶匙"},
+                    {"name": "白胡椒粉", "amount": "1/2 茶匙"},
+                ],
+                "steps": [
+                    f"將「{'、'.join(ingredients_list)}」洗淨切薄片或小塊，加快熟成釋放鮮味。",
+                    "湯鍋加 1 茶匙油，小火煸香整顆蒜瓣至微金黃，放入主食材略炒 30 秒增香。",
+                    "注入 700ml 清水與米酒大火煮滾，轉中火續煮 8 分鐘至蒜香濃郁、食材軟熟。",
+                    "加入鹽巴與足量白胡椒粉提味，關火撒蔥花即可端上桌。",
+                ],
+                "fire_tips": "火候小撇步：蒜頭「整瓣略炒至微金黃」再沖水煮湯，會散發濃郁台式蒜頭湯香氣且溫潤不嗆辣！",
+            }
+            miso_soup = {
+                "id": f"ing-soup-miso-{uuid.uuid4().hex[:6]}",
+                "title": f"甘醇味噌{short_name}家常湯",
+                "subtitle": "日式白味噌與台式家常食材融合，濃郁滑順超百搭",
+                "category": "家常湯品",
+                "dish_type": "soup",
+                "tags": ["暖胃湯品", "食材客製", "濃郁順口"],
+                "prep_time_min": 16,
+                "servings": servings,
+                "calories_per_serving": "215 kcal",
+                "difficulty": "簡單",
+                "matched_ingredients": list(ingredients_list),
+                "ingredients": _build_base_ings([
+                    {"key": "洋蔥", "name": "洋蔥（切絲增甜）", "amount": "50 克"},
+                    {"key": "蔥", "name": "蔥花", "amount": "15 克"},
+                ]),
+                "seasonings": [
+                    {"name": "清水或昆布高湯", "amount": "700 ml"},
+                    {"name": "白味噌（或赤白混合味噌）", "amount": "2 大匙（30 克）"},
+                    {"name": "米酒", "amount": "1 茶匙"},
+                    {"name": "味醂（提甘，可選）", "amount": "1 茶匙"},
+                ],
+                "steps": [
+                    f"將「{'、'.join(ingredients_list)}」與洋蔥絲洗淨切適口大小。",
+                    "湯鍋注入 700ml 清水煮滾，先放入耐煮食材與洋蔥絲，轉中小火煮 8~10 分鐘至熟透。",
+                    "加入其餘易熟食材煮 2 分鐘後轉最小火（或暫時關火）。",
+                    "用湯杓盛熱湯將味噌充分化開再回鍋拌勻，加味醂微加熱至將滾未滾即關火撒蔥花。",
+                ],
+                "fire_tips": "火候小撇步：味噌務必在「關火或最小火」時化開拌入，不可大火久煮，才能保留濃醇豆香！",
+            }
+            return [clear_soup, garlic_soup, miso_soup]
+
         # 根據偏好調整呈現順序
         candidates = [recipe_stir, recipe_pan, recipe_stew]
         if "清淡" in preference or "湯" in preference or "一鍋" in preference:
@@ -1522,12 +1633,26 @@ class RecipesModule(BaseModule):
         if not slots_to_seed:
             slots_to_seed = ["06:00"]
         for slot in slots_to_seed:
-            self.generate_batch(today_str, slot)
+            self.generate_batch(today_str, slot, mode="balanced")
 
-    def generate_batch(self, today_str: Optional[str] = None, slot_time: Optional[str] = None) -> Dict[str, Any]:
+    def generate_batch(
+        self,
+        today_str: Optional[str] = None,
+        slot_time: Optional[str] = None,
+        mode: str = "balanced",
+    ) -> Dict[str, Any]:
+        """
+        生成新一輪 5 道自煮推薦：
+        - mode='balanced'（預設）：4 道家常下飯菜 + 1 道家常暖胃湯品
+        - mode='soup'：5 道家常暖胃湯品
+        - mode='dishes'：5 道家常下飯菜
+        """
         now = datetime.now()
         today_str = today_str or now.strftime("%Y-%m-%d")
         slot_time = slot_time or self.get_current_slot_label(now)
+        mode = (mode or "balanced").strip().lower()
+        if mode not in ("balanced", "soup", "dishes"):
+            mode = "balanced"
 
         # 取得上一輪推薦的料理 ID / 名稱，確保「避免連續兩輪重複」
         prev_titles = set()
@@ -1545,14 +1670,19 @@ class RecipesModule(BaseModule):
 
         recipes = None
         source = ""
+        level = normalize_thinking_level(Config.LLM_THINKING_LEVEL)
         if Config.has_valid_key(Config.LLM_API_KEY):
-            recipes = self._generate_via_llm(prev_titles)
+            recipes = self._generate_via_llm(prev_titles, mode=mode)
             if recipes:
-                source = f"LLM 食譜生成 API ({Config.LLM_MODEL})"
+                mode_label = {"balanced": "4菜1湯", "soup": "湯品專區", "dishes": "家常下飯菜"}[mode]
+                source = f"AI {mode_label}推薦 ({Config.LLM_MODEL} · {level})"
 
         if not recipes:
-            recipes = self._select_from_recipe_bank(prev_titles, count=5)
-            source = "精選台灣家常下飯食譜庫 (設定 LLM_API_KEY 可啟用 AI 無限動態生成)"
+            recipes = self._select_from_recipe_bank(prev_titles, count=5, mode=mode)
+            mode_label = {"balanced": "4菜1湯均衡", "soup": "暖胃湯品", "dishes": "下飯家常菜"}[mode]
+            source = f"精選台灣家常食譜庫（{mode_label}）"
+
+        normalized = [self._normalize_recipe(r) for r in recipes[:5]]
 
         now_iso = now.isoformat()
         with get_db() as conn:
@@ -1561,7 +1691,7 @@ class RecipesModule(BaseModule):
                 INSERT INTO recipe_batches (date_str, slot_time, recipes_json, source, created_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (today_str, slot_time, json.dumps(recipes, ensure_ascii=False), source, now_iso),
+                (today_str, slot_time, json.dumps(normalized, ensure_ascii=False), source, now_iso),
             )
             batch_id = cur.lastrowid
 
@@ -1569,49 +1699,404 @@ class RecipesModule(BaseModule):
             "batch_id": batch_id,
             "date": today_str,
             "slot_time": slot_time,
-            "recipes": recipes,
+            "mode": mode,
+            "recipes": normalized,
             "source": source,
             "created_at": now_iso,
         }
 
-    def _select_from_recipe_bank(self, exclude_titles: set, count: int = 5) -> List[Dict[str, Any]]:
-        non_overlapping = [r for r in HOME_COOKING_RECIPE_BANK if r["title"] not in exclude_titles]
-        if len(non_overlapping) >= count:
-            return random.sample(non_overlapping, count)
-        return random.sample(HOME_COOKING_RECIPE_BANK, count)
+    def _select_from_recipe_bank(self, exclude_titles: set, count: int = 5, mode: str = "balanced") -> List[Dict[str, Any]]:
+        dish_pool = HOME_COOKING_RECIPE_BANK + HOME_VEG_RECIPE_BANK
+        soup_pool = HOME_SOUP_RECIPE_BANK
 
-    def _generate_via_llm(self, exclude_titles: set) -> Optional[List[Dict[str, Any]]]:
-        """串接 Gemini API 生成 5 道不重複的家常下飯正餐食譜 JSON。"""
+        def _pick(pool: List[Dict[str, Any]], k: int) -> List[Dict[str, Any]]:
+            non_overlap = [r for r in pool if r["title"] not in exclude_titles]
+            src = non_overlap if len(non_overlap) >= k else pool
+            return [copy.deepcopy(r) for r in random.sample(src, min(k, len(src)))]
+
+        if mode == "soup":
+            return _pick(soup_pool, count)
+        if mode == "dishes":
+            return _pick(dish_pool, count)
+
+        # balanced: 4 道家常菜 + 1 道家常湯品
+        dishes = _pick(dish_pool, max(1, count - 1))
+        soups = _pick(soup_pool, 1)
+        return dishes + soups
+
+    def _generate_via_llm(self, exclude_titles: set, mode: str = "balanced") -> Optional[List[Dict[str, Any]]]:
+        """串接 Gemini (含 thinkingConfig) 生成 5 道不重複的家常正餐/湯品食譜 JSON。"""
         try:
             exclude_str = "、".join(exclude_titles) if exclude_titles else "無"
+            if mode == "soup":
+                mode_instruction = (
+                    "請推薦 5 道不同風味的「台灣家常暖胃湯品」（例如排骨湯、雞湯、魚湯、海鮮絲瓜湯、豆腐蛋花/味噌湯等，超市與傳統市場食材容易取得）。"
+                    "每道湯品的 category 請填「家常湯品」、dish_type 填「soup」。"
+                )
+            elif mode == "dishes":
+                mode_instruction = (
+                    "請推薦 5 道台灣家常自煮下飯正餐料理（不含湯品，需適合下飯、家常且食材容易取得），dish_type 填「dish」或「veg」。"
+                )
+            else:
+                mode_instruction = (
+                    "請推薦 5 道台灣家常自煮正餐料理，必須嚴格包含「4 道家常下飯菜（dish_type='dish' 或 'veg'）」以及「1 道暖胃家常湯品（category='家常湯品'、dish_type='soup'）」，且湯品排在第 5 道。"
+                )
+
             prompt = (
-                "請推薦 5 道台灣家常自煮正餐料理（需適合下飯、家常且超市或市場食材容易取得）。"
-                f"請避免與上一輪料理重複（上一輪為：{exclude_str}）。"
-                "請回傳純 JSON Array，每個元素包含：id, title, subtitle, category, tags(陣列), "
-                "prep_time_min(整數), servings('2 人份'), calories_per_serving, difficulty, "
-                "ingredients(含 name, amount 克數), seasonings(含 name, amount 匙數/ml), "
-                "steps(字串陣列), fire_tips(火候小撇步字串)。"
+                f"{mode_instruction}\n"
+                f"請避免與上一輪料理重複（上一輪為：{exclude_str}）。\n"
+                "請回傳純 JSON Array（剛好 5 個元素），每個元素包含：id, title, subtitle, category, "
+                "dish_type('dish'|'veg'|'soup'), tags(陣列), prep_time_min(整數), servings('2 人份'), "
+                "calories_per_serving, difficulty, ingredients(含 name, amount 克數), "
+                "seasonings(含 name, amount 匙數/ml), steps(字串陣列), fire_tips(火候小撇步字串)。"
             )
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{Config.LLM_MODEL}:generateContent?key={Config.LLM_API_KEY}"
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"responseMimeType": "application/json"},
-            }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+            parsed = call_llm_json(
+                prompt,
+                system_instruction="你是專業台灣家常料理主廚，請只回傳合法 JSON Array。",
+                thinking_level=Config.LLM_THINKING_LEVEL,
+                timeout=40.0,
             )
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                result = json.loads(resp.read().decode("utf-8"))
-                text = result["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = json.loads(text)
-                if isinstance(parsed, list) and len(parsed) >= 5:
-                    return parsed[:5]
+            if isinstance(parsed, dict) and isinstance(parsed.get("recipes"), list):
+                parsed = parsed["recipes"]
+            if isinstance(parsed, list) and len(parsed) >= 5:
+                top5 = [self._normalize_recipe(item) for item in parsed[:5]]
+                # 確保 balanced 模式真的包含至少 1 道湯品
+                if mode == "balanced" and not any(is_soup_recipe(r) for r in top5):
+                    soup_fallback = copy.deepcopy(random.choice(HOME_SOUP_RECIPE_BANK))
+                    top5[-1] = self._normalize_recipe(soup_fallback)
+                return top5
         except Exception:
             return None
         return None
+
+    # ==========================================================
+    # 功能 3：每日三菜一湯 & 從我的最愛製作三菜一湯 & 永久收藏套餐
+    # ==========================================================
+    def get_today_meal_set(self, force_regenerate: bool = False, servings: str = "2-3 人份") -> Dict[str, Any]:
+        now = datetime.now()
+        today_str = now.strftime("%Y-%m-%d")
+        servings = (servings or "2-3 人份").strip() or "2-3 人份"
+
+        prev_titles = set()
+        with get_db() as conn:
+            row = conn.execute(
+                """
+                SELECT id, date_str, source_mode, title, servings, meal_set_json, source, created_at
+                FROM daily_meal_sets
+                WHERE date_str = ? AND source_mode = 'daily'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (today_str,),
+            ).fetchone()
+
+        if row and not force_regenerate:
+            try:
+                loaded = json.loads(row["meal_set_json"])
+                loaded["set_id"] = row["id"]
+                loaded["date"] = row["date_str"]
+                loaded["created_at"] = row["created_at"]
+                return loaded
+            except Exception:
+                pass
+
+        if row:
+            try:
+                old = json.loads(row["meal_set_json"])
+                prev_titles = {d.get("title", "") for d in (old.get("dishes") or [])}
+            except Exception:
+                pass
+
+        meal_set = None
+        if Config.has_valid_key(Config.LLM_API_KEY):
+            meal_set = generate_daily_meal_set_via_llm(
+                servings=servings,
+                exclude_titles=prev_titles,
+                normalize_recipe_fn=self._normalize_recipe,
+            )
+
+        if not meal_set:
+            meal_set = generate_meal_set_local(
+                main_bank=HOME_COOKING_RECIPE_BANK,
+                veg_bank=HOME_VEG_RECIPE_BANK,
+                soup_bank=HOME_SOUP_RECIPE_BANK,
+                normalize_recipe_fn=self._normalize_recipe,
+                servings=servings,
+                source_mode="daily",
+                exclude_titles=prev_titles,
+            )
+
+        now_iso = now.isoformat()
+        with get_db() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO daily_meal_sets (date_str, source_mode, title, servings, meal_set_json, source, created_at)
+                VALUES (?, 'daily', ?, ?, ?, ?, ?)
+                """,
+                (
+                    today_str,
+                    meal_set["title"],
+                    meal_set["servings"],
+                    json.dumps(meal_set, ensure_ascii=False),
+                    meal_set.get("source", ""),
+                    now_iso,
+                ),
+            )
+            set_id = cur.lastrowid
+
+        meal_set["set_id"] = set_id
+        meal_set["date"] = today_str
+        meal_set["created_at"] = now_iso
+        return meal_set
+
+    def list_custom_meal_sets(self, limit: int = 6) -> List[Dict[str, Any]]:
+        with get_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, date_str, source_mode, title, servings, meal_set_json, source, created_at
+                FROM daily_meal_sets
+                WHERE source_mode = 'from_favorites'
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        out = []
+        for r in rows:
+            try:
+                obj = json.loads(r["meal_set_json"])
+                obj["set_id"] = r["id"]
+                obj["date"] = r["date_str"]
+                obj["created_at"] = r["created_at"]
+                out.append(obj)
+            except Exception:
+                continue
+        return out
+
+    def delete_custom_meal_set(self, set_id: int) -> Dict[str, Any]:
+        with get_db() as conn:
+            deleted = conn.execute(
+                "DELETE FROM daily_meal_sets WHERE id = ? AND source_mode = 'from_favorites'",
+                (int(set_id),),
+            ).rowcount
+        return {"ok": deleted > 0, "deleted": deleted}
+
+    def build_meal_set_from_favorites(
+        self,
+        favorite_keys: Optional[List[str]] = None,
+        servings: str = "2-3 人份",
+        auto_fill: bool = True,
+    ) -> Dict[str, Any]:
+        """從「我的最愛」製作三菜一湯（支援手動勾選 1~4 道或一鍵智慧配對，缺項自動補齊）。"""
+        all_favorites = self.list_favorites()
+        if not all_favorites:
+            return {"ok": False, "error": "您的「我的最愛」目前尚無收藏食譜，請先收藏至少 1 道料理！"}
+
+        servings = (servings or "2-3 人份").strip() or "2-3 人份"
+        fav_map = {f["recipe_key"]: f["recipe"] for f in all_favorites}
+
+        selected_recipes: List[Dict[str, Any]] = []
+        if favorite_keys and isinstance(favorite_keys, list):
+            for k in favorite_keys:
+                key_str = str(k or "").strip()
+                if key_str in fav_map:
+                    selected_recipes.append(copy.deepcopy(fav_map[key_str]))
+
+        # 若未手動勾選，則執行「一鍵從最愛智慧配對」
+        if not selected_recipes:
+            fav_soups = [copy.deepcopy(f["recipe"]) for f in all_favorites if is_soup_recipe(f["recipe"])]
+            fav_vegs = [copy.deepcopy(f["recipe"]) for f in all_favorites if is_veg_recipe(f["recipe"])]
+            fav_others = [
+                copy.deepcopy(f["recipe"])
+                for f in all_favorites
+                if not is_soup_recipe(f["recipe"]) and not is_veg_recipe(f["recipe"])
+            ]
+            if fav_others:
+                selected_recipes.extend(random.sample(fav_others, min(2 if fav_vegs else 3, len(fav_others))))
+            if fav_vegs and len(selected_recipes) < 3:
+                selected_recipes.append(random.choice(fav_vegs))
+            if fav_soups:
+                selected_recipes.append(random.choice(fav_soups))
+
+        if not selected_recipes:
+            return {"ok": False, "error": "找不到勾選的最愛食譜，請重新選擇"}
+
+        # 驗證上限：最多 3 道菜 + 1 道湯
+        sel_dishes = [r for r in selected_recipes if not is_soup_recipe(r)]
+        sel_soups = [r for r in selected_recipes if is_soup_recipe(r)]
+        if len(sel_dishes) > 3:
+            sel_dishes = sel_dishes[:3]
+        if len(sel_soups) > 1:
+            sel_soups = sel_soups[:1]
+        selected_recipes = sel_dishes + sel_soups
+
+        if not auto_fill and (len(sel_dishes) < 3 or len(sel_soups) < 1):
+            return {
+                "ok": False,
+                "error": f"目前選擇了 {len(sel_dishes)} 道菜、{len(sel_soups)} 道湯，請勾選滿 3 菜 1 湯或開啟「不足自動補齊」。",
+            }
+
+        meal_set = None
+        if Config.has_valid_key(Config.LLM_API_KEY):
+            meal_set = build_from_favorites_via_llm(
+                selected_favorites=selected_recipes,
+                servings=servings,
+                auto_fill=auto_fill,
+                normalize_recipe_fn=self._normalize_recipe,
+            )
+
+        if not meal_set:
+            meal_set = generate_meal_set_local(
+                main_bank=HOME_COOKING_RECIPE_BANK,
+                veg_bank=HOME_VEG_RECIPE_BANK,
+                soup_bank=HOME_SOUP_RECIPE_BANK,
+                normalize_recipe_fn=self._normalize_recipe,
+                servings=servings,
+                source_mode="from_favorites",
+                selected_favorites=selected_recipes,
+                auto_fill=auto_fill,
+            )
+
+        now = datetime.now()
+        now_iso = now.isoformat()
+        today_str = now.strftime("%Y-%m-%d")
+        with get_db() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO daily_meal_sets (date_str, source_mode, title, servings, meal_set_json, source, created_at)
+                VALUES (?, 'from_favorites', ?, ?, ?, ?, ?)
+                """,
+                (
+                    today_str,
+                    meal_set["title"],
+                    meal_set["servings"],
+                    json.dumps(meal_set, ensure_ascii=False),
+                    meal_set.get("source", ""),
+                    now_iso,
+                ),
+            )
+            set_id = cur.lastrowid
+            # 僅保留最近 8 筆從最愛組合紀錄（加入我的最愛套餐則永久保留）
+            conn.execute(
+                """
+                DELETE FROM daily_meal_sets
+                WHERE source_mode = 'from_favorites'
+                  AND id NOT IN (
+                      SELECT id FROM daily_meal_sets
+                      WHERE source_mode = 'from_favorites'
+                      ORDER BY id DESC LIMIT 8
+                  )
+                """
+            )
+
+        meal_set["set_id"] = set_id
+        meal_set["date"] = today_str
+        meal_set["created_at"] = now_iso
+        return {"ok": True, "meal_set": meal_set}
+
+    def list_favorite_meal_sets(self, query: str = "") -> List[Dict[str, Any]]:
+        q = (query or "").strip().lower()
+        with get_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, set_key, title, subtitle, servings, meal_set_json, source_label, saved_at
+                FROM favorite_meal_sets
+                ORDER BY id DESC
+                """
+            ).fetchall()
+
+        results = []
+        for r in rows:
+            try:
+                ms = json.loads(r["meal_set_json"])
+            except Exception:
+                continue
+            if q:
+                hay = " ".join([
+                    r["title"] or "",
+                    r["subtitle"] or "",
+                    r["source_label"] or "",
+                    " ".join(str(d.get("title") or "") for d in (ms.get("dishes") or [])),
+                ]).lower()
+                if q not in hay:
+                    continue
+            results.append({
+                "fav_id": r["id"],
+                "set_key": r["set_key"],
+                "title": r["title"],
+                "subtitle": r["subtitle"],
+                "servings": r["servings"],
+                "source_label": r["source_label"],
+                "saved_at": r["saved_at"],
+                "meal_set": ms,
+            })
+        return results
+
+    def toggle_favorite_meal_set(self, meal_set: Dict[str, Any], source_label: str = "") -> Dict[str, Any]:
+        if not isinstance(meal_set, dict) or not (meal_set.get("dishes") or meal_set.get("title")):
+            return {"ok": False, "error": "無效的三菜一湯套餐資料"}
+
+        normalized = normalize_meal_set(
+            meal_set,
+            self._normalize_recipe,
+            servings=str(meal_set.get("servings") or "2-3 人份"),
+            source_mode=str(meal_set.get("source_mode") or "daily"),
+            source_label=source_label or meal_set.get("source", ""),
+        )
+        set_key = normalized["set_key"]
+        now_iso = datetime.now().isoformat()
+
+        with get_db() as conn:
+            existing = conn.execute(
+                "SELECT id FROM favorite_meal_sets WHERE set_key = ?",
+                (set_key,),
+            ).fetchone()
+
+            if existing:
+                conn.execute("DELETE FROM favorite_meal_sets WHERE id = ?", (existing["id"],))
+                return {
+                    "ok": True,
+                    "favorited": False,
+                    "set_key": set_key,
+                    "title": normalized["title"],
+                }
+
+            cur = conn.execute(
+                """
+                INSERT INTO favorite_meal_sets (set_key, title, subtitle, servings, meal_set_json, source_label, saved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    set_key,
+                    normalized["title"],
+                    normalized.get("subtitle", ""),
+                    normalized.get("servings", "2-3 人份"),
+                    json.dumps(normalized, ensure_ascii=False),
+                    (source_label or "三菜一湯套餐").strip(),
+                    now_iso,
+                ),
+            )
+            return {
+                "ok": True,
+                "favorited": True,
+                "fav_id": cur.lastrowid,
+                "set_key": set_key,
+                "title": normalized["title"],
+                "saved_at": now_iso,
+            }
+
+    def delete_favorite_meal_set(self, fav_id: Optional[int] = None, set_key: Optional[str] = None) -> Dict[str, Any]:
+        with get_db() as conn:
+            if fav_id:
+                deleted = conn.execute("DELETE FROM favorite_meal_sets WHERE id = ?", (int(fav_id),)).rowcount
+                return {"ok": deleted > 0, "deleted": deleted}
+            if set_key:
+                deleted = conn.execute(
+                    "DELETE FROM favorite_meal_sets WHERE set_key = ?",
+                    (set_key.strip(),),
+                ).rowcount
+                return {"ok": deleted > 0, "deleted": deleted}
+        return {"ok": False, "deleted": 0, "error": "請提供 fav_id 或 set_key"}
 
     def clear_today_history(self, keep_latest: bool = True) -> Dict[str, Any]:
         today_str = datetime.now().strftime("%Y-%m-%d")
@@ -1632,8 +2117,9 @@ class RecipesModule(BaseModule):
 
     def on_cron_tick(self, now_dt: datetime) -> None:
         """
-        1. 每日 00:00 或 05:59 自動清理前一天歷史紀錄（我的最愛永久保留）
-        2. 每日 06:00 開始，每隔 2 小時 (06:00, 08:00, ..., 22:00) 自動生成新一輪 5 道家常料理
+        1. 每日 00:00 或 05:59 自動清理前一天歷史紀錄（我的最愛與收藏套餐永久保留）
+        2. 每日 06:00 開始，每隔 2 小時 (06:00, 08:00, ..., 22:00) 自動生成新一輪 4 菜 1 湯
+        3. 每日 06:00 自動產生今日三菜一湯精選套餐
         """
         today_str = now_dt.strftime("%Y-%m-%d")
         time_str = now_dt.strftime("%H:%M")
@@ -1651,7 +2137,9 @@ class RecipesModule(BaseModule):
                     "INSERT OR REPLACE INTO cron_logs (job_key, last_run_date, last_run_slot, updated_at) VALUES (?, ?, ?, ?)",
                     (job_key, today_str, time_str, now_dt.isoformat()),
                 )
-            self.generate_batch(today_str, time_str)
+            self.generate_batch(today_str, time_str, mode="balanced")
+            if time_str == "06:00":
+                self.get_today_meal_set(force_regenerate=False)
 
 
 recipes_module = RecipesModule()

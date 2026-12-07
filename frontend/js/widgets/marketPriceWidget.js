@@ -7,9 +7,11 @@
  */
 import { showToast, refreshIcons } from "../core/widgetRegistry.js";
 import {
+  AUCTION_PRICE_BASIS_LABEL,
   MARKETS,
   QUICK_SEARCH_CHIPS,
   STORAGE_KEYS,
+  VARIETY_FALLBACK_NOTICE,
 } from "../market/constants.js";
 import {
   buildOfflinePreviewDataset,
@@ -19,24 +21,56 @@ import {
 } from "../market/apiService.js";
 import {
   buildAnalyzedCrops,
+  buildAnalyzedVarieties,
   calculateShoppingListTotals,
   evaluateVendorQuote,
   searchCropsWithAlias,
   selectTopSeasonalPicks,
 } from "../market/priceCalculator.js";
+import {
+  buildOfflineLivestockPreviewDataset,
+  fetchLivestockDataset,
+  getSavedPorkMarket,
+  getSavedPorkUnitMode,
+  savePorkUnitMode,
+  saveSelectedPorkMarket,
+} from "../market/livestockApiService.js";
+import {
+  buildPorkAnalysis,
+  buildPoultryAndEggsAnalysis,
+  buildRetailCutsAnalysis,
+} from "../market/livestockCalculator.js";
+import {
+  bindLivestockTabEvents,
+  renderLivestockTabHtml,
+} from "../market/livestockView.js";
 
 let currentContainer = null;
+let activeMarketTab = "produce"; // 'produce' | 'livestock'
 let selectedMarket = getSavedMarket();
 let dataset = null;
 let analyzedCrops = [];
+let analyzedVarieties = [];
 let topSeasonalPicks = [];
 let isLoading = false;
 let loadError = null;
 let searchQuery = "";
-let vendorQuoteMap = {}; // { [officialName]: string } 保留每個品項的開價輸入，不因重繪消失
+let vendorQuoteMap = {}; // { [itemKey]: string } 保留每個品項的開價輸入，不因重繪消失
 let shoppingList = loadShoppingList();
 let isCartExpanded = loadCartExpanded();
 let cartBarHost = null;
+
+// 肉類、家禽與雞蛋模組狀態
+let livestockDataset = null;
+let porkAnalysis = null;
+let poultryItems = [];
+let retailAnalysis = null;
+let isLivestockLoading = false;
+let livestockError = null;
+let selectedPorkMarket = getSavedPorkMarket();
+let porkUnitMode = getSavedPorkUnitMode(); // 'both' | 'kg' | 'catty'
+let livestockVendorQuoteMap = {};
+let livestockSearchQuery = "";
 
 function escapeHtml(str = "") {
   return String(str)
@@ -302,214 +336,171 @@ function syncAddButtonsState() {
   refreshIcons();
 }
 
-/** 建立/取得區塊 C 固定底部採買清單容器 */
-function ensureCartBarHost() {
-  if (!cartBarHost) {
-    cartBarHost = document.getElementById("market-cart-drawer-host");
-    if (!cartBarHost) {
-      cartBarHost = document.createElement("div");
-      cartBarHost.id = "market-cart-drawer-host";
-      document.body.appendChild(cartBarHost);
-    }
+/** 移除任何舊版殘留之固定底部浮動採買列，改由買菜行情卡片內聯區塊承載 */
+function cleanupFloatingCartHost() {
+  const legacy = document.getElementById("market-cart-drawer-host");
+  if (legacy) {
+    legacy.remove();
   }
-  return cartBarHost;
+  cartBarHost = null;
 }
 
-/** 判斷目前儀表板分頁是否應該顯示區塊 C 採買浮動列 */
-function shouldShowCartBar() {
-  const mainEl = document.getElementById("dashboard-main");
-  const activeView = mainEl ? mainEl.getAttribute("data-active-view") : "overview";
-  // 在「買菜行情」頁永遠顯示；在「總覽」頁有資料或有清單時顯示；其他單一模組頁隱藏避免干擾
-  if (activeView === "market") return true;
-  if (activeView === "overview") return true;
-  return false;
-}
-
-/** 渲染區塊 C：今日採買清單與預算試算（可收合底部列） */
+/** 渲染區塊 C：今日採買清單與預算試算（僅內嵌於「今日買菜行情與比價」卡片內部，絕不懸浮於網頁底部） */
 function renderCartBar() {
-  const host = ensureCartBarHost();
-  if (!shouldShowCartBar()) {
+  cleanupFloatingCartHost();
+  if (!currentContainer) return;
+  const host = currentContainer.querySelector("#market-inline-cart-host");
+  if (!host) return;
+
+  // 若清單為空則不佔用畫面空間，避免底部或頁面多出常駐清單區塊
+  if (shoppingList.length === 0) {
     host.innerHTML = "";
     return;
   }
 
   const totals = calculateShoppingListTotals(shoppingList);
 
-  const itemsHtml =
-    shoppingList.length === 0
-      ? `
-        <div class="py-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
-          <p class="font-medium text-zinc-700 dark:text-zinc-300">今日採買清單目前是空的</p>
-          <p class="mt-1">點擊上方當季 Top 5 或搜尋結果的「＋加入清單」，即可自動試算買菜總預算。</p>
-        </div>
-      `
-      : shoppingList
-          .map((item) => {
-            const subMin = Math.round(item.retailMin * item.qty);
-            const subMax = Math.round(item.retailMax * item.qty);
-            const checkedStyle = item.checked
-              ? "opacity-55 bg-zinc-50/80 dark:bg-zinc-900/40"
-              : "bg-white dark:bg-zinc-900";
-            const titleDecoration = item.checked ? "line-through text-zinc-400" : "text-zinc-900 dark:text-zinc-100";
-            return `
-              <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 flex items-center gap-2.5 ${checkedStyle} transition-opacity">
-                <button
-                  type="button"
-                  data-cart-toggle="${escapeHtml(item.officialName)}"
-                  aria-label="標記${escapeHtml(item.displayName)}已購買"
-                  class="w-7 h-7 rounded-lg border-2 flex items-center justify-center shrink-0 transition-colors ${
-                    item.checked
-                      ? "bg-emerald-600 border-emerald-600 text-white"
-                      : "border-zinc-300 dark:border-zinc-600 hover:border-emerald-500"
-                  }"
-                >
-                  ${item.checked ? '<i data-lucide="check" class="w-4 h-4"></i>' : ""}
-                </button>
+  const itemsHtml = shoppingList
+    .map((item) => {
+      const subMin = Math.round(item.retailMin * item.qty);
+      const subMax = Math.round(item.retailMax * item.qty);
+      const checkedStyle = item.checked
+        ? "opacity-55 bg-zinc-50/80 dark:bg-zinc-900/40"
+        : "bg-white dark:bg-zinc-900";
+      const titleDecoration = item.checked ? "line-through text-zinc-400" : "text-zinc-900 dark:text-zinc-100";
+      return `
+        <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 flex items-center gap-2.5 ${checkedStyle} transition-opacity">
+          <button
+            type="button"
+            data-cart-toggle="${escapeHtml(item.officialName)}"
+            aria-label="標記${escapeHtml(item.displayName)}已購買"
+            class="w-7 h-7 rounded-lg border-2 flex items-center justify-center shrink-0 transition-colors ${
+              item.checked
+                ? "bg-emerald-600 border-emerald-600 text-white"
+                : "border-zinc-300 dark:border-zinc-600 hover:border-emerald-500"
+            }"
+          >
+            ${item.checked ? '<i data-lucide="check" class="w-4 h-4"></i>' : ""}
+          </button>
 
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-baseline gap-1.5 flex-wrap">
-                    <span class="text-sm font-bold truncate ${titleDecoration}">${escapeHtml(item.displayName)}</span>
-                    ${
-                      item.commonName && item.commonName !== item.officialName
-                        ? `<span class="text-[11px] text-zinc-400">${escapeHtml(item.officialName)}</span>`
-                        : ""
-                    }
-                  </div>
-                  <div class="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums mt-0.5">
-                    單價 $${item.retailMin}~$${item.retailMax}/斤 ·
-                    <strong class="text-zinc-800 dark:text-zinc-200">小計 $${subMin}~$${subMax}</strong>
-                  </div>
-                </div>
-
-                <!-- 0.5 台斤步進按鈕（大觸控目標） -->
-                <div class="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    data-cart-step="${escapeHtml(item.officialName)}"
-                    data-delta="-0.5"
-                    aria-label="減少 0.5 台斤"
-                    class="w-9 h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 flex items-center justify-center text-base font-bold text-zinc-800 dark:text-zinc-100 active:scale-95 transition-transform"
-                  >−</button>
-                  <span class="min-w-[46px] text-center text-xs font-bold tabular-nums text-zinc-900 dark:text-zinc-100">${formatQty(item.qty)}斤</span>
-                  <button
-                    type="button"
-                    data-cart-step="${escapeHtml(item.officialName)}"
-                    data-delta="0.5"
-                    aria-label="增加 0.5 台斤"
-                    class="w-9 h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 flex items-center justify-center text-base font-bold text-zinc-800 dark:text-zinc-100 active:scale-95 transition-transform"
-                  >＋</button>
-                  <button
-                    type="button"
-                    data-cart-remove="${escapeHtml(item.officialName)}"
-                    aria-label="移除品項"
-                    class="w-8 h-9 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors ml-0.5"
-                  >
-                    <i data-lucide="trash-2" class="w-4 h-4"></i>
-                  </button>
-                </div>
-              </div>
-            `;
-          })
-          .join("");
-
-  host.innerHTML = `
-    <aside
-      id="market-cart-bar"
-      class="fixed left-2 right-2 sm:left-auto sm:right-6 bottom-[60px] md:bottom-5 z-30 sm:w-[440px] max-w-[calc(100vw-16px)] rounded-2xl border border-zinc-200/90 dark:border-zinc-700/90 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md shadow-2xl overflow-hidden transition-all"
-      aria-label="今日採買清單與預算試算"
-    >
-      <!-- 可收合底部標題列（大拇指好按） -->
-      <button
-        type="button"
-        id="btn-toggle-market-cart"
-        class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-zinc-50/80 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer"
-        aria-expanded="${isCartExpanded ? "true" : "false"}"
-      >
-        <div class="flex items-center gap-2.5 min-w-0">
-          <div class="relative w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-            <i data-lucide="shopping-basket" class="w-5 h-5"></i>
-            ${
-              totals.count > 0
-                ? `<span class="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[11px] font-extrabold flex items-center justify-center tabular-nums">${totals.count}</span>`
-                : ""
-            }
-          </div>
-          <div class="min-w-0">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-              <span>今日採買清單</span>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-baseline gap-1.5 flex-wrap">
+              <span class="text-sm font-bold truncate ${titleDecoration}">${escapeHtml(item.displayName)}</span>
               ${
-                totals.count > 0
-                  ? `<span class="text-emerald-600 dark:text-emerald-400">已買 ${totals.checkedCount}/${totals.count}</span>`
+                item.commonName && item.commonName !== item.officialName
+                  ? `<span class="text-[11px] text-zinc-400">${escapeHtml(item.officialName)}</span>`
                   : ""
               }
             </div>
+            <div class="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums mt-0.5">
+              單價 $${item.retailMin}~$${item.retailMax}/斤 ·
+              <strong class="text-zinc-800 dark:text-zinc-200">小計 $${subMin}~$${subMax}</strong>
+            </div>
+          </div>
+
+          <!-- 0.5 台斤步進按鈕（大觸控目標） -->
+          <div class="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-cart-step="${escapeHtml(item.officialName)}"
+              data-delta="-0.5"
+              aria-label="減少 0.5 台斤"
+              class="w-9 h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 flex items-center justify-center text-base font-bold text-zinc-800 dark:text-zinc-100 active:scale-95 transition-transform"
+            >−</button>
+            <span class="min-w-[46px] text-center text-xs font-bold tabular-nums text-zinc-900 dark:text-zinc-100">${formatQty(item.qty)}斤</span>
+            <button
+              type="button"
+              data-cart-step="${escapeHtml(item.officialName)}"
+              data-delta="0.5"
+              aria-label="增加 0.5 台斤"
+              class="w-9 h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 flex items-center justify-center text-base font-bold text-zinc-800 dark:text-zinc-100 active:scale-95 transition-transform"
+            >＋</button>
+            <button
+              type="button"
+              data-cart-remove="${escapeHtml(item.officialName)}"
+              aria-label="移除品項"
+              class="w-8 h-9 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors ml-0.5"
+            >
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  host.innerHTML = `
+    <div
+      id="market-inline-cart"
+      class="mt-6 rounded-2xl border border-emerald-200/90 dark:border-emerald-900/80 bg-emerald-50/40 dark:bg-zinc-950/70 overflow-hidden"
+      aria-label="今日採買預算試算"
+    >
+      <button
+        type="button"
+        id="btn-toggle-market-cart"
+        class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-emerald-50/80 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer"
+        aria-expanded="${isCartExpanded ? "true" : "false"}"
+      >
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="relative w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <i data-lucide="shopping-basket" class="w-4 h-4"></i>
+            <span class="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[11px] font-extrabold flex items-center justify-center tabular-nums">${totals.count}</span>
+          </div>
+          <div class="min-w-0">
+            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+              <span>行情預算試算清單</span>
+              <span class="text-emerald-600 dark:text-emerald-400">已買 ${totals.checkedCount}/${totals.count}</span>
+            </div>
             <div class="text-sm sm:text-base font-extrabold text-zinc-900 dark:text-zinc-50 tabular-nums truncate">
-              ${
-                totals.count > 0
-                  ? `預估 $${totals.totalMin.toLocaleString("zh-TW")} ~ $${totals.totalMax.toLocaleString("zh-TW")}`
-                  : "尚無品項・點上方加入試算"
-              }
+              預估 $${totals.totalMin.toLocaleString("zh-TW")} ~ $${totals.totalMax.toLocaleString("zh-TW")}
             </div>
           </div>
         </div>
 
-        <div class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-200 shrink-0">
-          <span>${isCartExpanded ? "收合" : "展開"}</span>
-          <i data-lucide="${isCartExpanded ? "chevron-down" : "chevron-up"}" class="w-4 h-4"></i>
+        <div class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-200 shrink-0">
+          <span>${isCartExpanded ? "收合" : "展開明細"}</span>
+          <i data-lucide="${isCartExpanded ? "chevron-up" : "chevron-down"}" class="w-4 h-4"></i>
         </div>
       </button>
 
-      <!-- 展開抽屜內容 -->
       ${
         isCartExpanded
           ? `
-        <div class="border-t border-zinc-200/80 dark:border-zinc-800 px-3.5 py-3 space-y-3">
-          ${
-            totals.count > 0
-              ? `
-            <div class="grid grid-cols-2 gap-2 text-xs">
-              <div class="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900 px-3 py-2">
-                <div class="text-[11px] text-emerald-700 dark:text-emerald-300">全部預估花費區間</div>
-                <div class="text-sm font-extrabold text-emerald-900 dark:text-emerald-200 tabular-nums mt-0.5">$${totals.totalMin.toLocaleString("zh-TW")} ~ $${totals.totalMax.toLocaleString("zh-TW")}</div>
-              </div>
-              <div class="rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900 px-3 py-2">
-                <div class="text-[11px] text-sky-700 dark:text-sky-300">尚未購買 (${totals.remainingCount} 項)</div>
-                <div class="text-sm font-extrabold text-sky-900 dark:text-sky-200 tabular-nums mt-0.5">$${totals.remainingMin.toLocaleString("zh-TW")} ~ $${totals.remainingMax.toLocaleString("zh-TW")}</div>
-              </div>
+        <div class="border-t border-emerald-200/70 dark:border-zinc-800 px-3.5 py-3 space-y-3 bg-white/80 dark:bg-zinc-900/60">
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div class="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900 px-3 py-2">
+              <div class="text-[11px] text-emerald-700 dark:text-emerald-300">全部預估花費區間</div>
+              <div class="text-sm font-extrabold text-emerald-900 dark:text-emerald-200 tabular-nums mt-0.5">$${totals.totalMin.toLocaleString("zh-TW")} ~ $${totals.totalMax.toLocaleString("zh-TW")}</div>
             </div>
-          `
-              : ""
-          }
+            <div class="rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900 px-3 py-2">
+              <div class="text-[11px] text-sky-700 dark:text-sky-300">尚未購買 (${totals.remainingCount} 項)</div>
+              <div class="text-sm font-extrabold text-sky-900 dark:text-sky-200 tabular-nums mt-0.5">$${totals.remainingMin.toLocaleString("zh-TW")} ~ $${totals.remainingMax.toLocaleString("zh-TW")}</div>
+            </div>
+          </div>
 
-          <div class="max-h-[42vh] overflow-y-auto custom-scrollbar space-y-2 pr-0.5">
+          <div class="max-h-[36vh] overflow-y-auto custom-scrollbar space-y-2 pr-0.5">
             ${itemsHtml}
           </div>
 
-          ${
-            totals.count > 0
-              ? `
-            <div class="pt-2 border-t border-zinc-200/80 dark:border-zinc-800 flex items-center justify-between gap-2">
-              <button type="button" id="btn-cart-clear-checked" class="ui-btn-secondary !h-9 text-xs ${
-                totals.checkedCount === 0 ? "opacity-45 pointer-events-none" : ""
-              }">
-                <i data-lucide="check-check" class="w-3.5 h-3.5"></i>
-                <span>清除已買 (${totals.checkedCount})</span>
-              </button>
-              <button type="button" id="btn-cart-clear-all" class="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline px-2 py-1.5">
-                清空全部
-              </button>
-            </div>
-          `
-              : ""
-          }
+          <div class="pt-2 border-t border-zinc-200/80 dark:border-zinc-800 flex items-center justify-between gap-2">
+            <button type="button" id="btn-cart-clear-checked" class="ui-btn-secondary !h-9 text-xs ${
+              totals.checkedCount === 0 ? "opacity-45 pointer-events-none" : ""
+            }">
+              <i data-lucide="check-check" class="w-3.5 h-3.5"></i>
+              <span>清除已買 (${totals.checkedCount})</span>
+            </button>
+            <button type="button" id="btn-cart-clear-all" class="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline px-2 py-1.5">
+              清空全部
+            </button>
+          </div>
         </div>
       `
           : ""
       }
-    </aside>
+    </div>
   `;
 
-  // 綁定區塊 C 事件
+  // 綁定區塊 C 內聯事件
   const toggleBtn = host.querySelector("#btn-toggle-market-cart");
   if (toggleBtn) {
     toggleBtn.addEventListener("click", () => {
@@ -581,7 +572,7 @@ function renderCartBar() {
       saveShoppingList();
       renderCartBar();
       syncAddButtonsState();
-      showToast("已清空今日採買清單");
+      showToast("已清空行情預算試算清單");
     });
   }
 
@@ -599,7 +590,7 @@ function renderSearchResultsSection() {
     return;
   }
 
-  const searchRes = searchCropsWithAlias(analyzedCrops, searchQuery);
+  const searchRes = searchCropsWithAlias(analyzedCrops, searchQuery, analyzedVarieties);
   const qtyByOfficial = new Map(shoppingList.map((i) => [i.officialName, i.qty]));
 
   if (!searchRes.query) {
@@ -637,7 +628,21 @@ function renderSearchResultsSection() {
     return;
   }
 
-  const aliasBannerHtml = searchRes.matchedAlias
+  const aliasBannerHtml = searchRes.matchedVarietyRule
+    ? `
+      <div class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+        <i data-lucide="tag" class="w-3.5 h-3.5 shrink-0"></i>
+        <span>品種代碼精準比對：<strong>${escapeHtml(searchRes.matchedVarietyRule.label)}</strong></span>
+      </div>
+    `
+    : searchRes.isFallbackMode
+    ? `
+      <div class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800 text-xs font-medium text-amber-800 dark:text-amber-200">
+        <i data-lucide="info" class="w-3.5 h-3.5 shrink-0"></i>
+        <span>查無單一品種獨立代碼，已自動降級顯示<strong>${escapeHtml(searchRes.fallbackCategoryLabel || "水果大類")}</strong>通用批發參考價</span>
+      </div>
+    `
+    : searchRes.matchedAlias
     ? `
       <div class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800 text-xs font-medium text-sky-800 dark:text-sky-300">
         <i data-lucide="arrow-right-left" class="w-3.5 h-3.5 shrink-0"></i>
@@ -658,27 +663,57 @@ function renderSearchResultsSection() {
     return;
   }
 
+  const resultLookup = new Map();
   const cardsHtml = searchRes.results
     .map((crop) => {
+      const cardKey = crop.itemKey || crop.officialName;
+      resultLookup.set(cardKey, crop);
       const st = getStatusStyles(crop.status);
-      const savedQuote = vendorQuoteMap[crop.officialName] ?? "";
+      const savedQuote = vendorQuoteMap[cardKey] ?? "";
       const inCartQty = qtyByOfficial.get(crop.officialName);
       const varietyNote =
-        crop.varieties.length > 0
+        crop.matchType === "exact_variety"
+          ? `單一品種精準報價${crop.cropCode ? `（作物代號 ${crop.cropCode}）` : ""}`
+          : crop.isFallbackCategory
+          ? `大類替代參考（${crop.rawCropName || crop.officialName}${crop.cropCode ? ` · 代號 ${crop.cropCode}` : ""}）`
+          : crop.varieties.length > 0
           ? `合併 ${crop.varieties.length} 品種：${crop.varieties.slice(0, 4).join("、")}${
               crop.varieties.length > 4 ? "…" : ""
             }`
           : "單一品項加權";
 
+      const fallbackNoticeHtml = crop.isFallbackCategory
+        ? `
+          <div class="rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/90 dark:border-amber-800/80 px-3 py-2 text-[11px] leading-relaxed text-amber-900 dark:text-amber-200 space-y-0.5" data-fallback-notice="true">
+            <p class="font-medium">${escapeHtml(crop.fallbackNotice || VARIETY_FALLBACK_NOTICE)}</p>
+            <p class="text-[10px] text-amber-700/90 dark:text-amber-300/80">${escapeHtml(crop.priceBasisLabel || AUCTION_PRICE_BASIS_LABEL)}</p>
+          </div>
+        `
+        : `
+          <div class="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between gap-2 flex-wrap px-0.5">
+            <span>${escapeHtml(crop.priceBasisLabel || AUCTION_PRICE_BASIS_LABEL)}</span>
+            ${
+              crop.cropCode
+                ? `<span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">作物代號 ${escapeHtml(crop.cropCode)}</span>`
+                : ""
+            }
+          </div>
+        `;
+
       return `
-        <div class="rounded-2xl p-4 ${st.cardBorder} shadow-sm space-y-3.5" data-search-card="${escapeHtml(crop.officialName)}">
+        <div class="rounded-2xl p-4 ${st.cardBorder} shadow-sm space-y-3.5" data-search-card="${escapeHtml(cardKey)}">
           <!-- 作物名稱與燈號 -->
           <div class="flex items-start justify-between gap-2.5">
             <div class="min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
                 <h4 class="text-lg font-extrabold tracking-tight text-zinc-900 dark:text-zinc-50">${escapeHtml(crop.displayName)}</h4>
                 ${
-                  crop.commonName && crop.commonName !== crop.officialName
+                  crop.cropCode
+                    ? `<span class="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/70 text-[11px] font-bold font-mono text-emerald-800 dark:text-emerald-300">代號 ${escapeHtml(crop.cropCode)}</span>`
+                    : ""
+                }
+                ${
+                  crop.commonName && crop.commonName !== crop.officialName && !crop.cropCode
                     ? `<span class="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">正式名：${escapeHtml(crop.officialName)}</span>`
                     : ""
                 }
@@ -700,11 +735,11 @@ function renderSearchResultsSection() {
               </div>
             </div>
             <div class="rounded-xl bg-zinc-100/90 dark:bg-zinc-800/70 p-3">
-              <div class="text-[11px] text-zinc-500 dark:text-zinc-400">今日批發價</div>
+              <div class="text-[11px] text-zinc-500 dark:text-zinc-400">當日平均價</div>
               <div class="text-base font-bold text-zinc-900 dark:text-zinc-100 tabular-nums mt-0.5">
                 ${crop.wholesalePerCatty} <span class="text-xs font-normal text-zinc-500">元/台斤</span>
               </div>
-              <div class="text-[11px] text-zinc-400 tabular-nums">${crop.avgPricePerKg} 元/公斤</div>
+              <div class="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">${crop.avgPricePerKg} 元/公斤</div>
             </div>
             <div class="rounded-xl bg-zinc-100/90 dark:bg-zinc-800/70 p-3">
               <div class="text-[11px] text-zinc-500 dark:text-zinc-400">近 ${crop.tradingDaysCount} 日基準均價</div>
@@ -715,9 +750,30 @@ function renderSearchResultsSection() {
             </div>
           </div>
 
+          <!-- 上／中／下價（農業部 ID: 037 批發早市拍賣明細） -->
+          <div class="grid grid-cols-3 gap-2 text-center tabular-nums">
+            <div class="rounded-xl border ${crop.isFallbackCategory ? "border-amber-300/90 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30" : "border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40"} px-2.5 py-2">
+              <div class="text-[10px] font-semibold ${crop.isFallbackCategory ? "text-amber-700 dark:text-amber-300" : "text-zinc-500 dark:text-zinc-400"}">上價${crop.isFallbackCategory ? "（頂級指標）" : ""}</div>
+              <div class="text-sm font-extrabold text-zinc-900 dark:text-zinc-100 mt-0.5">${crop.upperPricePerKg} <span class="text-[10px] font-normal text-zinc-500">元/kg</span></div>
+              <div class="text-[10px] text-zinc-400">約 ${crop.upperPerCatty ?? Math.max(1, Math.round(crop.upperPricePerKg * 0.6))} 元/斤</div>
+            </div>
+            <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 px-2.5 py-2">
+              <div class="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">中價</div>
+              <div class="text-sm font-extrabold text-zinc-900 dark:text-zinc-100 mt-0.5">${crop.middlePricePerKg} <span class="text-[10px] font-normal text-zinc-500">元/kg</span></div>
+              <div class="text-[10px] text-zinc-400">約 ${crop.middlePerCatty ?? Math.max(1, Math.round(crop.middlePricePerKg * 0.6))} 元/斤</div>
+            </div>
+            <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 px-2.5 py-2">
+              <div class="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">下價</div>
+              <div class="text-sm font-extrabold text-zinc-900 dark:text-zinc-100 mt-0.5">${crop.lowerPricePerKg} <span class="text-[10px] font-normal text-zinc-500">元/kg</span></div>
+              <div class="text-[10px] text-zinc-400">約 ${crop.lowerPerCatty ?? Math.max(1, Math.round(crop.lowerPricePerKg * 0.6))} 元/斤</div>
+            </div>
+          </div>
+
+          ${fallbackNoticeHtml}
+
           <!-- 攤商開價快算器（核心互動，手機大輸入框） -->
           <div class="rounded-xl bg-zinc-50 dark:bg-zinc-950/70 border border-zinc-200/90 dark:border-zinc-800 p-3.5 space-y-2.5">
-            <label for="vendor-input-${escapeHtml(crop.officialName)}" class="flex items-center justify-between text-xs font-bold text-zinc-800 dark:text-zinc-200">
+            <label for="vendor-input-${escapeHtml(cardKey)}" class="flex items-center justify-between text-xs font-bold text-zinc-800 dark:text-zinc-200">
               <span class="flex items-center gap-1.5">
                 <i data-lucide="calculator" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
                 <span>攤商開價快算器</span>
@@ -728,13 +784,13 @@ function renderSearchResultsSection() {
             <div class="flex items-center gap-2">
               <div class="relative flex-1">
                 <input
-                  id="vendor-input-${escapeHtml(crop.officialName)}"
+                  id="vendor-input-${escapeHtml(cardKey)}"
                   type="number"
                   inputmode="decimal"
                   min="1"
                   step="1"
                   value="${escapeHtml(savedQuote)}"
-                  data-vendor-input="${escapeHtml(crop.officialName)}"
+                  data-vendor-input="${escapeHtml(cardKey)}"
                   placeholder="輸入攤商開價（元/台斤），例如 ${crop.retailMax + 5}"
                   class="w-full h-12 pl-3.5 pr-16 rounded-xl border-2 border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-50 text-lg font-extrabold tabular-nums focus:border-emerald-600 dark:focus:border-emerald-400 focus:outline-none transition-colors"
                 />
@@ -742,13 +798,13 @@ function renderSearchResultsSection() {
               </div>
               <button
                 type="button"
-                data-vendor-clear="${escapeHtml(crop.officialName)}"
+                data-vendor-clear="${escapeHtml(cardKey)}"
                 class="h-12 px-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 text-xs font-semibold shrink-0"
                 title="清除輸入"
               >清除</button>
             </div>
 
-            <div data-vendor-result="${escapeHtml(crop.officialName)}">
+            <div data-vendor-result="${escapeHtml(cardKey)}">
               ${renderVendorEvaluationHtml(savedQuote, crop)}
             </div>
           </div>
@@ -758,6 +814,7 @@ function renderSearchResultsSection() {
             <button
               type="button"
               data-add-crop="${escapeHtml(crop.officialName)}"
+              data-add-result-key="${escapeHtml(cardKey)}"
               class="flex-1 min-h-[44px] px-4 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition-colors active:scale-[0.99] ${
                 inCartQty
                   ? "bg-emerald-600 hover:bg-emerald-700 text-white"
@@ -784,16 +841,14 @@ function renderSearchResultsSection() {
   `;
 
   // 綁定開價輸入即時回饋（局部更新 result 區塊，絕不失去鍵盤焦點）
-  const cropByOfficial = new Map(analyzedCrops.map((c) => [c.officialName, c]));
-
   resultsWrap.querySelectorAll("[data-vendor-input]").forEach((inputEl) => {
-    const official = inputEl.getAttribute("data-vendor-input");
-    const crop = cropByOfficial.get(official);
-    const resultBox = resultsWrap.querySelector(`[data-vendor-result="${CSS.escape(official)}"]`);
+    const key = inputEl.getAttribute("data-vendor-input");
+    const crop = resultLookup.get(key);
+    const resultBox = resultsWrap.querySelector(`[data-vendor-result="${CSS.escape(key)}"]`);
 
     inputEl.addEventListener("input", () => {
       const val = inputEl.value.trim();
-      vendorQuoteMap[official] = val;
+      vendorQuoteMap[key] = val;
       if (resultBox && crop) {
         resultBox.innerHTML = renderVendorEvaluationHtml(val, crop);
         refreshIcons();
@@ -803,11 +858,11 @@ function renderSearchResultsSection() {
 
   resultsWrap.querySelectorAll("[data-vendor-clear]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const official = btn.getAttribute("data-vendor-clear");
-      const crop = cropByOfficial.get(official);
-      const inputEl = resultsWrap.querySelector(`[data-vendor-input="${CSS.escape(official)}"]`);
-      const resultBox = resultsWrap.querySelector(`[data-vendor-result="${CSS.escape(official)}"]`);
-      vendorQuoteMap[official] = "";
+      const key = btn.getAttribute("data-vendor-clear");
+      const crop = resultLookup.get(key);
+      const inputEl = resultsWrap.querySelector(`[data-vendor-input="${CSS.escape(key)}"]`);
+      const resultBox = resultsWrap.querySelector(`[data-vendor-result="${CSS.escape(key)}"]`);
+      vendorQuoteMap[key] = "";
       if (inputEl) {
         inputEl.value = "";
         inputEl.focus();
@@ -819,10 +874,10 @@ function renderSearchResultsSection() {
     });
   });
 
-  resultsWrap.querySelectorAll("[data-add-crop]").forEach((btn) => {
+  resultsWrap.querySelectorAll("[data-add-result-key]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const official = btn.getAttribute("data-add-crop");
-      const crop = cropByOfficial.get(official);
+      const key = btn.getAttribute("data-add-result-key");
+      const crop = resultLookup.get(key);
       addCropToShoppingList(crop);
     });
   });
@@ -916,6 +971,7 @@ export const MarketPriceWidget = {
       dataset = await fetchMarketPriceDataset(marketName, { forceRefresh });
       const currentMonth = new Date().getMonth() + 1;
       analyzedCrops = buildAnalyzedCrops(dataset.aggregated, currentMonth);
+      analyzedVarieties = buildAnalyzedVarieties(dataset.aggregated, currentMonth);
       topSeasonalPicks = selectTopSeasonalPicks(analyzedCrops, 5);
       syncShoppingListPricesWithLatest();
       isLoading = false;
@@ -928,6 +984,7 @@ export const MarketPriceWidget = {
       loadError = err?.message || "無法取得農業部農產品交易行情資料";
       dataset = null;
       analyzedCrops = [];
+      analyzedVarieties = [];
       topSeasonalPicks = [];
       this.render();
     }
@@ -937,12 +994,71 @@ export const MarketPriceWidget = {
     dataset = buildOfflinePreviewDataset(selectedMarket);
     const currentMonth = new Date().getMonth() + 1;
     analyzedCrops = buildAnalyzedCrops(dataset.aggregated, currentMonth);
+    analyzedVarieties = buildAnalyzedVarieties(dataset.aggregated, currentMonth);
     topSeasonalPicks = selectTopSeasonalPicks(analyzedCrops, 5);
     syncShoppingListPricesWithLatest();
     loadError = null;
     isLoading = false;
     this.render();
     showToast("已載入離線示範行情（僅供介面與試算預覽）");
+  },
+
+  async loadLivestockData({ forceRefresh = false } = {}) {
+    isLivestockLoading = true;
+    livestockError = null;
+    this.render();
+
+    try {
+      livestockDataset = await fetchLivestockDataset({ forceRefresh });
+      this.recomputeLivestockAnalysis();
+      isLivestockLoading = false;
+      this.render();
+      if (forceRefresh && livestockDataset?.latestTradeDate) {
+        showToast(`已更新畜產／家禽／雞蛋最新行情（交易日 ${livestockDataset.latestTradeDate}）`);
+      }
+    } catch (err) {
+      isLivestockLoading = false;
+      livestockError = err?.message || "無法取得農業部毛豬與家禽交易行情資料";
+      livestockDataset = null;
+      porkAnalysis = null;
+      poultryItems = [];
+      retailAnalysis = null;
+      this.render();
+    }
+  },
+
+  loadOfflineLivestockDemo() {
+    livestockDataset = buildOfflineLivestockPreviewDataset();
+    this.recomputeLivestockAnalysis();
+    livestockError = null;
+    isLivestockLoading = false;
+    this.render();
+    showToast("已載入離線畜產示範行情（僅供介面與試算預覽）");
+  },
+
+  recomputeLivestockAnalysis() {
+    if (!livestockDataset) return;
+    porkAnalysis = buildPorkAnalysis(livestockDataset.porkRecords, selectedPorkMarket);
+    poultryItems = buildPoultryAndEggsAnalysis({
+      boiledEggsRecords: livestockDataset.boiledEggsRecords,
+      redFeatherRecords: livestockDataset.redFeatherRecords,
+      blackFeatherRecords: livestockDataset.blackFeatherRecords,
+    });
+    retailAnalysis = buildRetailCutsAnalysis(
+      livestockDataset.retail615Records,
+      porkAnalysis?.nationalAvgPerKg || 94.5,
+      poultryItems
+    );
+  },
+
+  async switchMarketTab(tabName) {
+    if (tabName !== "produce" && tabName !== "livestock") return;
+    activeMarketTab = tabName;
+    if (tabName === "livestock" && !livestockDataset && !isLivestockLoading) {
+      await this.loadLivestockData({ forceRefresh: false });
+      return;
+    }
+    this.render();
   },
 
   render() {
@@ -956,22 +1072,23 @@ export const MarketPriceWidget = {
         }>${escapeHtml(m.label)}</option>`
     ).join("");
 
+    const activeDataset = activeMarketTab === "livestock" ? livestockDataset : dataset;
     // 右上角交易日明確標示（休市自動遞補時額外加註提示）
     let tradeDateBadgeHtml = "";
-    if (dataset?.latestTradeDate) {
+    if (activeDataset?.latestTradeDate) {
       tradeDateBadgeHtml = `
         <div class="inline-flex items-center gap-1.5 flex-wrap justify-end">
           <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700 text-xs font-bold text-zinc-800 dark:text-zinc-100 tabular-nums">
             <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"></i>
-            <span>顯示最近交易日：${escapeHtml(dataset.latestTradeDate)}</span>
+            <span>顯示最近交易日：${escapeHtml(activeDataset.latestTradeDate)}</span>
           </span>
           ${
-            dataset.isFallbackDate
+            activeDataset.isFallbackDate
               ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold">休市自動遞補</span>`
               : ""
           }
           ${
-            dataset.fromCache
+            activeDataset.fromCache
               ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-medium">本日快取</span>`
               : ""
           }
@@ -1236,37 +1353,73 @@ export const MarketPriceWidget = {
         </div>
       `;
 
+    const livestockBodyHtml = renderLivestockTabHtml({
+      isLoading: isLivestockLoading,
+      loadError: livestockError,
+      dataset: livestockDataset,
+      porkAnalysis,
+      poultryItems,
+      retailAnalysis,
+      selectedPorkMarket,
+      porkUnitMode,
+      shoppingList,
+      livestockVendorQuoteMap,
+      livestockSearchQuery,
+    });
+
+    const tabBarHtml = `
+      <div class="mb-5 flex items-center justify-between gap-3 flex-wrap">
+        <div class="seg-tabs" role="tablist" aria-label="行情分類切換">
+          <button type="button" role="tab" aria-selected="${activeMarketTab === "produce"}" data-market-tab="produce" class="seg-tab ${activeMarketTab === "produce" ? "active" : ""}">
+            <i data-lucide="sprout" class="w-3.5 h-3.5"></i>
+            <span>蔬果行情（果菜批發）</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${activeMarketTab === "livestock"}" data-market-tab="livestock" class="seg-tab ${activeMarketTab === "livestock" ? "active" : ""}">
+            <i data-lucide="beef" class="w-3.5 h-3.5"></i>
+            <span>肉類・家禽・雞蛋行情</span>
+          </button>
+        </div>
+        <span class="text-[11px] text-zinc-500 dark:text-zinc-400">蔬果與肉品皆可一併加入下方採買清單試算總預算</span>
+      </div>
+    `;
+
     currentContainer.innerHTML = `
-      <article class="ui-card mb-16 md:mb-12">
+      <article class="ui-card">
         <div class="ui-card-header !items-start sm:!items-center">
           <div class="flex items-center gap-3 min-w-0">
             <div class="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-900 flex items-center justify-center shrink-0">
-              <i data-lucide="sprout" class="w-5 h-5"></i>
+              <i data-lucide="${activeMarketTab === "livestock" ? "beef" : "sprout"}" class="w-5 h-5"></i>
             </div>
             <div class="min-w-0">
               <h2 class="text-base sm:text-lg font-extrabold tracking-tight truncate">今日買菜行情與比價</h2>
-              <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate">農業部批發市場即時行情 · 台斤換算與零售比價</p>
+              <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate">農業部批發市場即時行情 · 蔬果、肉類、家禽、雞蛋與台斤比價</p>
             </div>
           </div>
 
           <!-- 市場選擇 + 右上角交易日明確標示 -->
           <div class="flex flex-col items-stretch sm:items-end gap-2 w-full sm:w-auto">
             <div class="flex items-center gap-2 w-full sm:w-auto">
-              <select
-                id="market-selector"
-                aria-label="選擇果菜批發市場"
-                class="ui-input flex-1 sm:!w-auto !h-10 !text-sm font-semibold !px-3"
-              >
-                ${marketOptionsHtml}
-              </select>
+              ${
+                activeMarketTab === "produce"
+                  ? `
+                <select
+                  id="market-selector"
+                  aria-label="選擇果菜批發市場"
+                  class="ui-input flex-1 sm:!w-auto !h-10 !text-sm font-semibold !px-3"
+                >
+                  ${marketOptionsHtml}
+                </select>
+              `
+                  : ""
+              }
               <button
                 type="button"
                 id="btn-market-refresh"
                 class="ui-btn-secondary !h-10 !px-3 shrink-0"
                 title="強制重新向農業部抓取最新行情"
-                ${isLoading ? "disabled" : ""}
+                ${(activeMarketTab === "livestock" ? isLivestockLoading : isLoading) ? "disabled" : ""}
               >
-                <i data-lucide="refresh-cw" class="w-4 h-4 ${isLoading ? "animate-spin" : ""}"></i>
+                <i data-lucide="refresh-cw" class="w-4 h-4 ${(activeMarketTab === "livestock" ? isLivestockLoading : isLoading) ? "animate-spin" : ""}"></i>
                 <span class="hidden sm:inline">更新行情</span>
               </button>
             </div>
@@ -1275,18 +1428,29 @@ export const MarketPriceWidget = {
         </div>
 
         <div class="ui-card-body">
-          ${bodyContentHtml}
+          ${tabBarHtml}
+          ${activeMarketTab === "livestock" ? livestockBodyHtml : bodyContentHtml}
+          <div id="market-inline-cart-host"></div>
         </div>
 
         <div class="ui-card-footer">
-          <span>資料來源：農業部開放資料平臺（${escapeHtml(dataset?.sourceLabel || "農產品交易行情 API")}）· 零售區間公式：批發台斤價 × 1.5 ~ 2.0</span>
-          <span class="tabular-nums">共收錄 ${analyzedCrops.length} 種主作物（已依交易量加權合併品種）</span>
+          ${
+            activeMarketTab === "livestock"
+              ? `
+            <span>資料來源：農業部資料開放平臺（PorkTransType · PoultryTransType · 資料集 ID 615）</span>
+            <span class="tabular-nums">肉品市場 ${porkAnalysis?.allMarkets?.length || 0} 處 · 家禽／雞蛋 ${poultryItems.length} 項</span>
+          `
+              : `
+            <span>資料來源：農業部開放資料平臺（${escapeHtml(dataset?.sourceLabel || "農產品交易行情 API")}）· 零售區間公式：批發台斤價 × 1.5 ~ 2.0</span>
+            <span class="tabular-nums">共收錄 ${analyzedCrops.length} 種主作物 / ${analyzedVarieties.length} 獨立品種</span>
+          `
+          }
         </div>
       </article>
     `;
 
     this.bindEvents();
-    if (!isLoading && !loadError) {
+    if (activeMarketTab === "produce" && !isLoading && !loadError) {
       renderSearchResultsSection();
     }
     renderCartBar();
@@ -1295,6 +1459,16 @@ export const MarketPriceWidget = {
 
   bindEvents() {
     if (!currentContainer) return;
+
+    // 蔬果／肉類家禽雞蛋分頁切換
+    currentContainer.querySelectorAll("[data-market-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextTab = btn.getAttribute("data-market-tab");
+        if (nextTab && nextTab !== activeMarketTab) {
+          this.switchMarketTab(nextTab);
+        }
+      });
+    });
 
     const marketSelect = currentContainer.querySelector("#market-selector");
     if (marketSelect) {
@@ -1306,8 +1480,41 @@ export const MarketPriceWidget = {
     const refreshBtn = currentContainer.querySelector("#btn-market-refresh");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", () => {
-        this.loadMarketData(selectedMarket, { forceRefresh: true });
+        if (activeMarketTab === "livestock") {
+          this.loadLivestockData({ forceRefresh: true });
+        } else {
+          this.loadMarketData(selectedMarket, { forceRefresh: true });
+        }
       });
+    }
+
+    if (activeMarketTab === "livestock") {
+      bindLivestockTabEvents(currentContainer, {
+        onChangePorkMarket: (marketName) => {
+          selectedPorkMarket = marketName;
+          saveSelectedPorkMarket(marketName);
+          this.recomputeLivestockAnalysis();
+          this.render();
+        },
+        onChangePorkUnit: (mode) => {
+          porkUnitMode = mode;
+          savePorkUnitMode(mode);
+          this.render();
+        },
+        onRetry: () => this.loadLivestockData({ forceRefresh: true }),
+        onLoadDemo: () => this.loadOfflineLivestockDemo(),
+        onAddToCart: (item) => addCropToShoppingList(item),
+        onSearchChange: (val) => {
+          livestockSearchQuery = val;
+        },
+        porkAnalysis,
+        poultryItems,
+        retailAnalysis,
+        shoppingList,
+        livestockVendorQuoteMap,
+        livestockSearchQuery,
+      });
+      return;
     }
 
     const retryBtn = currentContainer.querySelector("#btn-market-retry");
