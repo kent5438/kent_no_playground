@@ -191,7 +191,13 @@ class DiningModule(BaseModule):
             lambda: self._refresh_periods_background(list(MEAL_PERIODS.keys()), today_str, cfg),
         )
 
-    def _build_response_envelope(self, today_str: str, settings: Dict[str, Any], results: Dict[str, Any], cache_layer: str = "ram") -> Dict[str, Any]:
+    def _build_response_envelope(
+        self,
+        today_str: str,
+        settings: Dict[str, Any],
+        results: Dict[str, Any],
+        cache_layer: str = "ram",
+    ) -> Dict[str, Any]:
         now_hour = get_taipei_now().hour
         active_period = "breakfast" if now_hour < 10 else ("lunch" if now_hour < 16 else "dinner")
         return {
@@ -204,6 +210,8 @@ class DiningModule(BaseModule):
                 "lat": settings["lat"],
                 "lng": settings["lng"],
                 "radius": settings["radius"],
+                "is_gps": bool(settings.get("is_gps", False)),
+                "label": settings.get("label") or f"{settings['county']}{settings['town']}",
             },
             "schedule_rules": [
                 {"period": "breakfast", "time": "06:00", "label": "早餐推薦 (3選1)"},
@@ -213,6 +221,93 @@ class DiningModule(BaseModule):
             "periods": results,
         }
 
+    def _build_override_settings(self, override_location: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        base = get_settings()
+        if not override_location:
+            return base
+        merged = dict(base)
+        if override_location.get("lat") is not None and override_location.get("lng") is not None:
+            merged["lat"] = float(override_location["lat"])
+            merged["lng"] = float(override_location["lng"])
+            merged["is_gps"] = bool(override_location.get("is_gps", True))
+        if override_location.get("county"):
+            merged["county"] = str(override_location["county"])
+        if override_location.get("town"):
+            merged["town"] = str(override_location["town"])
+        if override_location.get("radius") is not None:
+            try:
+                merged["radius"] = max(300, min(15000, int(override_location["radius"])))
+            except Exception:
+                pass
+        if override_location.get("label"):
+            merged["label"] = str(override_location["label"])
+        return merged
+
+    def _get_ephemeral_gps_recommendations(
+        self,
+        today_str: str,
+        settings: Dict[str, Any],
+        force_refresh_period: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        當前 GPS 位置外食推薦模式：
+        - 依精確當前座標 (lat, lng) 與半徑查詢周邊 4.0★+ 營業中餐廳
+        - 快取於 RAM（不覆寫 SQLite 中住家預設每日排程），並支援單餐期「換一組」
+        """
+        lat = float(settings["lat"])
+        lng = float(settings["lng"])
+        radius = int(settings["radius"])
+        gps_ram_key = f"dining_gps_{today_str}_{lat:.3f}_{lng:.3f}_{radius}"
+        gps_seen_key = f"dining_gps_seen_{today_str}_{lat:.3f}_{lng:.3f}_{radius}"
+
+        cached_payload, is_fresh, _ = memory_cache.get(gps_ram_key)
+        seen_map, _, _ = memory_cache.get(gps_seen_key)
+        seen_map = dict(seen_map) if isinstance(seen_map, dict) else {}
+
+        if not force_refresh_period and isinstance(cached_payload, dict) and is_fresh:
+            return cached_payload
+
+        results = dict(cached_payload.get("periods", {})) if isinstance(cached_payload, dict) else {}
+        now_hour = get_taipei_now().hour
+        active_period = "breakfast" if now_hour < 10 else ("lunch" if now_hour < 16 else "dinner")
+
+        if force_refresh_period == "all":
+            target_periods = list(MEAL_PERIODS.keys())
+        elif force_refresh_period in MEAL_PERIODS:
+            target_periods = [force_refresh_period]
+        else:
+            # 首次 GPS 定位優先即時抓當下餐期，其餘兩餐若尚未載入亦同步生成（或由同一候選池快速產生）
+            target_periods = [p for p in MEAL_PERIODS if p not in results] or [active_period]
+
+        for pid in target_periods:
+            recent_names = set(seen_map.get(pid, []))
+            last_round_names = {
+                p["name"]
+                for p in (results.get(pid, {}).get("places") or [])
+                if p.get("name")
+            }
+            gen = self.generate_for_period(
+                pid,
+                today_str,
+                settings=settings,
+                persist_db=False,
+                recent_names_override=recent_names,
+                last_round_override=last_round_names,
+            )
+            results[pid] = gen
+            updated_seen = list(recent_names | {p["name"] for p in gen.get("places", []) if p.get("name")})[-24:]
+            seen_map[pid] = updated_seen
+
+        # 確保三個餐期鍵都存在
+        for pid, meta in MEAL_PERIODS.items():
+            if pid not in results:
+                results[pid] = self.generate_for_period(pid, today_str, settings=settings, persist_db=False)
+
+        payload = self._build_response_envelope(today_str, settings, results, cache_layer="gps_live")
+        memory_cache.set(gps_ram_key, payload, ttl_seconds=1800, persist_disk=False)
+        memory_cache.set(gps_seen_key, seen_map, ttl_seconds=3600, persist_disk=False)
+        return payload
+
     def _refresh_periods_background(self, period_ids: List[str], today_str: str, settings: Dict[str, Any]) -> None:
         for pid in period_ids:
             self.generate_for_period(pid, today_str, settings)
@@ -220,9 +315,22 @@ class DiningModule(BaseModule):
         memory_cache.delete_prefix("dining_")
         self.get_today_recommendations(force_refresh_period=None, _allow_bg=False)
 
-    def get_today_recommendations(self, force_refresh_period: Optional[str] = None, _allow_bg: bool = True) -> Dict[str, Any]:
+    def get_today_recommendations(
+        self,
+        force_refresh_period: Optional[str] = None,
+        _allow_bg: bool = True,
+        override_location: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         today_str = get_taipei_now().strftime("%Y-%m-%d")
-        settings = get_settings()
+        settings = self._build_override_settings(override_location)
+
+        if override_location and override_location.get("lat") is not None and override_location.get("lng") is not None:
+            return self._get_ephemeral_gps_recommendations(
+                today_str,
+                settings,
+                force_refresh_period=force_refresh_period,
+            )
+
         ram_key = self._dining_ram_key(today_str, settings)
 
         if force_refresh_period:
@@ -326,7 +434,15 @@ class DiningModule(BaseModule):
         """啟動預熱：預載今日外食快取至 RAM，缺席時於背景自動更新。"""
         self.get_today_recommendations(force_refresh_period=None, _allow_bg=True)
 
-    def generate_for_period(self, period_id: str, today_str: Optional[str] = None, settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def generate_for_period(
+        self,
+        period_id: str,
+        today_str: Optional[str] = None,
+        settings: Optional[Dict[str, Any]] = None,
+        persist_db: bool = True,
+        recent_names_override: Optional[set] = None,
+        last_round_override: Optional[set] = None,
+    ) -> Dict[str, Any]:
         now_tp = get_taipei_now()
         today_str = today_str or now_tp.strftime("%Y-%m-%d")
         settings = settings or get_settings()
@@ -335,21 +451,25 @@ class DiningModule(BaseModule):
         county, town = settings["county"], settings["town"]
 
         # 取得今日此餐期近期已抽過的店名（最近 8 輪），確保「換一組」會輪流抽遍整個半徑內的餐廳而不一直重複
-        recent_names = set()
-        last_round_names = set()
-        with get_db() as conn:
-            prev_rows = conn.execute(
-                "SELECT places_json FROM dining_recommendations WHERE date_str = ? AND meal_period = ? ORDER BY id DESC LIMIT 8",
-                (today_str, period_id),
-            ).fetchall()
-            for idx, prev_row in enumerate(prev_rows):
-                try:
-                    names_in_row = {p["name"] for p in json.loads(prev_row["places_json"]) if p.get("name")}
-                    if idx == 0:
-                        last_round_names = names_in_row
-                    recent_names.update(names_in_row)
-                except Exception:
-                    pass
+        if recent_names_override is not None:
+            recent_names = set(recent_names_override)
+            last_round_names = set(last_round_override or set())
+        else:
+            recent_names = set()
+            last_round_names = set()
+            with get_db() as conn:
+                prev_rows = conn.execute(
+                    "SELECT places_json FROM dining_recommendations WHERE date_str = ? AND meal_period = ? ORDER BY id DESC LIMIT 8",
+                    (today_str, period_id),
+                ).fetchall()
+                for idx, prev_row in enumerate(prev_rows):
+                    try:
+                        names_in_row = {p["name"] for p in json.loads(prev_row["places_json"]) if p.get("name")}
+                        if idx == 0:
+                            last_round_names = names_in_row
+                        recent_names.update(names_in_row)
+                    except Exception:
+                        pass
 
         places = None
         source = ""
@@ -373,25 +493,26 @@ class DiningModule(BaseModule):
             source = f"已校對在地真實店家備援庫 (嚴格篩選 {radius}m 內)"
 
         now_iso = get_taipei_now().isoformat()
-        with get_db() as conn:
-            conn.execute(
-                """
-                INSERT INTO dining_recommendations
-                (date_str, meal_period, scheduled_time, lat, lng, radius, places_json, source, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    today_str,
-                    period_id,
-                    meta["scheduled_time"],
-                    lat,
-                    lng,
-                    radius,
-                    json.dumps(places, ensure_ascii=False),
-                    source,
-                    now_iso,
-                ),
-            )
+        if persist_db:
+            with get_db() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO dining_recommendations
+                    (date_str, meal_period, scheduled_time, lat, lng, radius, places_json, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        today_str,
+                        period_id,
+                        meta["scheduled_time"],
+                        lat,
+                        lng,
+                        radius,
+                        json.dumps(places, ensure_ascii=False),
+                        source,
+                        now_iso,
+                    ),
+                )
 
         return {
             "period": period_id,

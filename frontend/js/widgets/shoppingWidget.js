@@ -152,6 +152,11 @@ export const ShoppingWidget = {
 
   render() {
     if (!currentContainer || !shoppingData) return;
+    window.dispatchEvent(
+      new CustomEvent("dashboard:widget-data", {
+        detail: { id: "shopping", data: shoppingData },
+      })
+    );
     const stats = shoppingData.stats || {};
     const locations = shoppingData.locations || [];
     const categories = shoppingData.categories || [];

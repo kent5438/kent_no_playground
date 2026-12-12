@@ -84,6 +84,7 @@ class Config:
     HOST = "0.0.0.0"
     PORT = int(os.getenv("PORT", "8000"))
     CWA_API_KEY = os.getenv("CWA_API_KEY", "").strip()
+    MOENV_API_KEY = os.getenv("MOENV_API_KEY", "").strip()
     GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
     LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip()
     LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()

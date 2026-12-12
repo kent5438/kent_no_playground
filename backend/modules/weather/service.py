@@ -19,9 +19,9 @@ from backend.core.config import Config
 from backend.core.database import get_db, get_settings
 from backend.core.module_registry import BaseModule
 
-# 空氣品質排程更新時段（台灣時間每日 06:00 與 16:00）
+# 空氣品質更新策略（每次開啟自動即時重抓，並搭配每日 06:00 與 16:00 排程）
 AQI_UPDATE_HOURS = (6, 16)
-AQI_SCHEDULE_LABEL = "每日 06:00、16:00 更新"
+AQI_SCHEDULE_LABEL = "開啟即重抓 · 每日 06:00 / 16:00 排程"
 
 # 台灣完整縣市與熱門鄉鎮區清單 (含座標，連動外食推薦也可一鍵同步)
 TAIWAN_LOCATIONS: Dict[str, List[Dict[str, Any]]] = {
@@ -154,6 +154,50 @@ def wmo_code_to_zh(code: Optional[int], is_night: bool = False) -> Tuple[str, st
     return ("多雲", "⛅")
 
 
+def _interp_aqi(val: float, breakpoints: List[Tuple[float, float, int, int]]) -> int:
+    """依台灣環境部官方分段線性內插公式計算單項污染物副指標 AQI。"""
+    v = max(0.0, float(val))
+    for c_lo, c_hi, i_lo, i_hi in breakpoints:
+        if v <= c_hi:
+            if c_hi <= c_lo:
+                return i_hi
+            return int(round(((i_hi - i_lo) / (c_hi - c_lo)) * (v - c_lo) + i_lo))
+    return 500
+
+
+def calc_taiwan_aqi_from_pollutants(pm25: float, pm10: float, ozone_ppb: float) -> int:
+    """依據台灣環境部 (MOENV) AQI 標準，由當前 PM2.5 (μg/m³)、PM10 (μg/m³) 與 O3 (ppb) 計算一致的即時 AQI。"""
+    pm25_bp = [
+        (0.0, 15.4, 0, 50),
+        (15.5, 35.4, 51, 100),
+        (35.5, 54.4, 101, 150),
+        (54.5, 150.4, 151, 200),
+        (150.5, 250.4, 201, 300),
+        (250.5, 500.4, 301, 500),
+    ]
+    pm10_bp = [
+        (0.0, 50.0, 0, 50),
+        (51.0, 100.0, 51, 100),
+        (101.0, 254.0, 101, 150),
+        (255.0, 354.0, 151, 200),
+        (355.0, 424.0, 201, 300),
+        (425.0, 604.0, 301, 500),
+    ]
+    o3_bp = [
+        (0.0, 54.0, 0, 50),
+        (55.0, 70.0, 51, 100),
+        (71.0, 85.0, 101, 150),
+        (86.0, 105.0, 151, 200),
+        (106.0, 200.0, 201, 300),
+        (201.0, 604.0, 301, 500),
+    ]
+    return max(
+        _interp_aqi(pm25, pm25_bp),
+        _interp_aqi(pm10, pm10_bp),
+        _interp_aqi(ozone_ppb, o3_bp),
+    )
+
+
 def aqi_level_info(aqi: int) -> Dict[str, str]:
     """依台灣/美國 AQI 標準回傳空氣品質等級、色系與活動建議。"""
     val = max(0, int(aqi))
@@ -216,8 +260,145 @@ class WeatherModule(BaseModule):
     def get_locations(self) -> Dict[str, List[Dict[str, Any]]]:
         return TAIWAN_LOCATIONS
 
-    def _resolve_coordinates(self, county: str, town: str, settings: Dict[str, Any]) -> Tuple[float, float]:
-        """優先使用使用者微調的精確經緯度（若縣市鄉鎮相同），否則查表取得該鄉鎮中心座標。"""
+    @staticmethod
+    def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+        r = 6371.0
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp = math.radians(lat2 - lat1)
+        dl = math.radians(lng2 - lng1)
+        a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+    @staticmethod
+    def _normalize_county_name(raw_county: str) -> str:
+        text = str(raw_county or "").strip()
+        if not text:
+            return ""
+        replacements = {
+            "台北市": "臺北市",
+            "台中市": "臺中市",
+            "台南市": "臺南市",
+            "台東縣": "臺東縣",
+        }
+        return replacements.get(text, text)
+
+    def resolve_coordinates_to_location(self, lat: float, lng: float) -> Dict[str, Any]:
+        """
+        依據 GPS 經緯度反查台灣縣市、鄉鎮市區與精簡地址標籤：
+        1. 優先計算距離 TAIWAN_LOCATIONS 最近之鄉鎮作為快速基準（確保必可對應氣象與下拉清單）
+        2. 嘗試透過 OpenStreetMap Nominatim 反查真實行政區與路名（timeout=4s，失敗不影響回傳）
+        """
+        best_county = Config.DEFAULT_COUNTY
+        best_town = Config.DEFAULT_TOWN
+        best_dist_km = 1e9
+        for county_name, towns in TAIWAN_LOCATIONS.items():
+            for item in towns:
+                dist = self._haversine_km(lat, lng, float(item["lat"]), float(item["lng"]))
+                if dist < best_dist_km:
+                    best_dist_km = dist
+                    best_county = county_name
+                    best_town = item["town"]
+
+        resolved_county = best_county
+        resolved_town = best_town
+        road_hint = ""
+        source = "nearest_town"
+
+        try:
+            params = urllib.parse.urlencode({
+                "format": "jsonv2",
+                "lat": f"{lat:.6f}",
+                "lon": f"{lng:.6f}",
+                "zoom": "16",
+                "addressdetails": "1",
+                "accept-language": "zh-TW",
+            })
+            url = f"https://nominatim.openstreetmap.org/reverse?{params}"
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Accept": "application/json",
+                    "Accept-Language": "zh-TW,zh;q=0.9",
+                    "User-Agent": "PersonalDailyLifeDashboard/2.3",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            addr = raw.get("address") or {}
+            cand_county = self._normalize_county_name(
+                addr.get("county") or addr.get("city") or addr.get("state") or ""
+            )
+            cand_town = str(
+                addr.get("town")
+                or addr.get("suburb")
+                or addr.get("city_district")
+                or addr.get("district")
+                or addr.get("village")
+                or ""
+            ).strip()
+            road_hint = str(
+                addr.get("road")
+                or addr.get("neighbourhood")
+                or addr.get("suburb")
+                or ""
+            ).strip()
+
+            if cand_county in TAIWAN_LOCATIONS:
+                resolved_county = cand_county
+                known_towns = {t["town"] for t in TAIWAN_LOCATIONS[cand_county]}
+                if cand_town in known_towns:
+                    resolved_town = cand_town
+                elif cand_town:
+                    # 嘗試前綴比對（例如「竹東」對應「竹東鎮」）
+                    matched = next(
+                        (t["town"] for t in TAIWAN_LOCATIONS[cand_county] if t["town"].startswith(cand_town[:2])),
+                        None,
+                    )
+                    if matched:
+                        resolved_town = matched
+                    else:
+                        # 保留該縣市內距離最近的已知鄉鎮
+                        sub_best = min(
+                            TAIWAN_LOCATIONS[cand_county],
+                            key=lambda t: self._haversine_km(lat, lng, float(t["lat"]), float(t["lng"])),
+                        )
+                        resolved_town = sub_best["town"]
+                source = "nominatim"
+            elif cand_county:
+                resolved_county = cand_county
+                if cand_town:
+                    resolved_town = cand_town
+                source = "nominatim"
+        except Exception:
+            pass
+
+        short_label = f"{resolved_county}{resolved_town}"
+        detail_label = f"{short_label} {road_hint}".strip() if (road_hint and road_hint not in short_label) else short_label
+
+        return {
+            "ok": True,
+            "lat": round(float(lat), 6),
+            "lng": round(float(lng), 6),
+            "county": resolved_county,
+            "town": resolved_town,
+            "full_name": short_label,
+            "detail_label": detail_label,
+            "road": road_hint,
+            "nearest_distance_km": round(best_dist_km, 2),
+            "source": source,
+        }
+
+    def _resolve_coordinates(
+        self,
+        county: str,
+        town: str,
+        settings: Dict[str, Any],
+        lat: Optional[float] = None,
+        lng: Optional[float] = None,
+    ) -> Tuple[float, float]:
+        """優先使用明確傳入的 GPS 經緯度；其次使用使用者微調設定；否則查表取得該鄉鎮中心座標。"""
+        if lat is not None and lng is not None:
+            return float(lat), float(lng)
         if settings and settings.get("county") == county and settings.get("town") == town:
             return float(settings["lat"]), float(settings["lng"])
         for t in TAIWAN_LOCATIONS.get(county, []):
@@ -287,7 +468,15 @@ class WeatherModule(BaseModule):
             memory_cache.set(f"aqi_{loc_key}", existing, ttl_seconds=43200, persist_disk=False)
             return existing
 
-        live_aqi = self._fetch_air_quality_open_meteo(lat, lng)
+        # 1. 第一優先：台灣環境部官方地面測站即時空氣品質 (AQX_P_432，需於 .env 設定 MOENV_API_KEY)
+        live_aqi = None
+        if Config.has_valid_key(Config.MOENV_API_KEY):
+            live_aqi = self._fetch_air_quality_moenv(county, town, lat, lng)
+
+        # 2. 第二備援：Open-Meteo 空氣品質 API（改以台灣環境部標準由實際 PM2.5 / PM10 / O3 折算一致 AQI）
+        if not live_aqi:
+            live_aqi = self._fetch_air_quality_open_meteo(lat, lng)
+
         if live_aqi:
             live_aqi["schedule_slot"] = current_slot
             live_aqi["updated_at"] = get_taipei_now().isoformat()
@@ -355,20 +544,112 @@ class WeatherModule(BaseModule):
         memory_cache.set(f"weather_{loc_key}", payload, ttl_seconds=1200, persist_disk=False)
         return payload
 
-    def get_forecast(self, county: str = None, town: str = None, force_refresh: bool = False) -> Dict[str, Any]:
-        """
-        雙層快取讀取（RAM 優先 + SQLite 磁碟備援 + Stale-While-Revalidate）：
-        - 非強制更新時絕不阻塞外部網路，確保首頁載入 < 20ms。
-        """
+    def _build_loc_key(self, county: str, town: str, lat: Optional[float] = None, lng: Optional[float] = None) -> str:
+        if lat is not None and lng is not None:
+            return f"gps_{float(lat):.3f}_{float(lng):.3f}"
+        return f"{county}_{town}"
+
+    def _persist_aqi_to_caches(self, loc_key: str, aqi_obj: Dict[str, Any]) -> None:
+        """將最新抓回的空氣品質同步回寫至 RAM 與 SQLite weather_cache，確保重整或總覽皆保持一致。"""
+        memory_cache.set(f"aqi_{loc_key}", aqi_obj, ttl_seconds=43200, persist_disk=False)
+
+        ram_weather, _, _ = memory_cache.get(f"weather_{loc_key}")
+        if isinstance(ram_weather, dict):
+            updated_ram = dict(ram_weather)
+            updated_ram["air_quality"] = dict(aqi_obj)
+            memory_cache.set(f"weather_{loc_key}", updated_ram, ttl_seconds=1200, persist_disk=False)
+
+        try:
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT payload_json FROM weather_cache WHERE location_key = ?",
+                    (loc_key,),
+                ).fetchone()
+                if row:
+                    cached_payload = json.loads(row["payload_json"])
+                    cached_payload["air_quality"] = dict(aqi_obj)
+                    conn.execute(
+                        "UPDATE weather_cache SET payload_json = ? WHERE location_key = ?",
+                        (json.dumps(cached_payload, ensure_ascii=False), loc_key),
+                    )
+        except Exception:
+            pass
+
+    def get_air_quality_live(
+        self,
+        county: str = None,
+        town: str = None,
+        lat: Optional[float] = None,
+        lng: Optional[float] = None,
+        force_refresh: bool = True,
+    ) -> Dict[str, Any]:
+        """專屬空氣品質即時重抓介面（每次開啟頁面時呼叫，繞過排程時段快取強制取得最新實測值）。"""
         settings = get_settings()
+        is_gps = lat is not None and lng is not None
         county = county or settings["county"]
         town = town or settings["town"]
-        lat, lng = self._resolve_coordinates(county, town, settings)
-        loc_key = f"{county}_{town}"
+        resolved_lat, resolved_lng = self._resolve_coordinates(county, town, settings, lat=lat, lng=lng)
+        loc_key = self._build_loc_key(county, town, lat=lat if is_gps else None, lng=lng if is_gps else None)
+
+        aqi_obj = self._resolve_air_quality(
+            county,
+            town,
+            resolved_lat,
+            resolved_lng,
+            loc_key,
+            force_aqi_refresh=force_refresh,
+        )
+        self._persist_aqi_to_caches(loc_key, aqi_obj)
+        return {
+            "ok": True,
+            "location": {
+                "county": county,
+                "town": town,
+                "full_name": f"{county}{town}",
+                "lat": resolved_lat,
+                "lng": resolved_lng,
+                "is_gps": is_gps,
+            },
+            "air_quality": aqi_obj,
+        }
+
+    def get_forecast(
+        self,
+        county: str = None,
+        town: str = None,
+        force_refresh: bool = False,
+        force_aqi_refresh: bool = False,
+        lat: Optional[float] = None,
+        lng: Optional[float] = None,
+        location_label: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        雙層快取讀取（RAM 優先 + SQLite 磁碟備援 + Stale-While-Revalidate）：
+        - 支援明確傳入當前 GPS 經緯度 (lat, lng) 與 location_label
+        - 支援 force_aqi_refresh=True 於每次開啟時單獨即時重抓最新空氣品質
+        """
+        settings = get_settings()
+        is_gps = lat is not None and lng is not None
+        county = county or settings["county"]
+        town = town or settings["town"]
+        resolved_lat, resolved_lng = self._resolve_coordinates(county, town, settings, lat=lat, lng=lng)
+        loc_key = self._build_loc_key(county, town, lat=lat if is_gps else None, lng=lng if is_gps else None)
         ram_key = f"weather_{loc_key}"
 
+        def _attach_location_meta(payload_obj: Dict[str, Any]) -> Dict[str, Any]:
+            loc = dict(payload_obj.get("location") or {})
+            loc["county"] = county
+            loc["town"] = town
+            loc["full_name"] = location_label or loc.get("full_name") or f"{county}{town}"
+            loc["lat"] = resolved_lat
+            loc["lng"] = resolved_lng
+            loc["is_gps"] = is_gps
+            payload_obj["location"] = loc
+            return payload_obj
+
         if force_refresh:
-            return self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=True)
+            res = self._refresh_weather_sync(county, town, resolved_lat, resolved_lng, loc_key, force_aqi_refresh=True)
+            return _attach_location_meta(res)
 
         current_aqi_slot = self._get_current_aqi_slot()
 
@@ -382,19 +663,29 @@ class WeatherModule(BaseModule):
                 or aqi_obj.get("schedule_slot") != current_aqi_slot
                 or "估算備援" in str(aqi_obj.get("source") or "")
             )
-            if (not ram_fresh) or is_mock or aqi_stale:
+            data = dict(ram_val)
+            if force_aqi_refresh:
+                fresh_aqi = self._resolve_air_quality(
+                    county, town, resolved_lat, resolved_lng, loc_key, force_aqi_refresh=True
+                )
+                self._persist_aqi_to_caches(loc_key, fresh_aqi)
+                data["air_quality"] = dict(fresh_aqi)
+            else:
+                if not data.get("air_quality"):
+                    data["air_quality"] = self._generate_realistic_air_quality(county, town)
+                data["air_quality"] = dict(data["air_quality"])
+                data["air_quality"].setdefault("update_schedule", AQI_SCHEDULE_LABEL)
+
+            if (not ram_fresh) or is_mock or (aqi_stale and not force_aqi_refresh):
                 memory_cache.trigger_background(
                     f"weather_refresh_{loc_key}",
-                    lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=aqi_stale),
+                    lambda: self._refresh_weather_sync(
+                        county, town, resolved_lat, resolved_lng, loc_key, force_aqi_refresh=aqi_stale
+                    ),
                 )
-            data = dict(ram_val)
-            if not data.get("air_quality"):
-                data["air_quality"] = self._generate_realistic_air_quality(county, town)
-            data["air_quality"] = dict(data["air_quality"])
-            data["air_quality"].setdefault("update_schedule", AQI_SCHEDULE_LABEL)
-            data["cached"] = True
-            data["cache_layer"] = "ram"
-            return data
+            data["cached"] = not force_aqi_refresh
+            data["cache_layer"] = "ram_with_live_aqi" if force_aqi_refresh else "ram"
+            return _attach_location_meta(data)
 
         # 2. 冷啟動磁碟備援（SQLite weather_cache）
         with get_db() as conn:
@@ -412,23 +703,41 @@ class WeatherModule(BaseModule):
                     or aqi_obj.get("schedule_slot") != current_aqi_slot
                     or "估算備援" in str(aqi_obj.get("source") or "")
                 )
-                if not isinstance(aqi_obj, dict):
-                    data["air_quality"] = self._generate_realistic_air_quality(county, town)
-                data["air_quality"]["update_schedule"] = AQI_SCHEDULE_LABEL
+                if force_aqi_refresh:
+                    fresh_aqi = self._resolve_air_quality(
+                        county, town, resolved_lat, resolved_lng, loc_key, force_aqi_refresh=True
+                    )
+                    data["air_quality"] = dict(fresh_aqi)
+                    self._persist_aqi_to_caches(loc_key, fresh_aqi)
+                else:
+                    if not isinstance(aqi_obj, dict):
+                        data["air_quality"] = self._generate_realistic_air_quality(county, town)
+                    data["air_quality"]["update_schedule"] = AQI_SCHEDULE_LABEL
+
                 now_ref = get_taipei_now() if updated_dt.tzinfo else datetime.now()
-                is_stale = is_mock_cache or aqi_stale or (now_ref - updated_dt >= timedelta(minutes=20))
+                is_stale = is_mock_cache or (aqi_stale and not force_aqi_refresh) or (now_ref - updated_dt >= timedelta(minutes=20))
                 memory_cache.set(ram_key, data, ttl_seconds=1200, persist_disk=False)
                 if is_stale:
                     memory_cache.trigger_background(
                         f"weather_refresh_{loc_key}",
-                        lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=aqi_stale),
+                        lambda: self._refresh_weather_sync(
+                            county, town, resolved_lat, resolved_lng, loc_key, force_aqi_refresh=aqi_stale
+                        ),
                     )
-                data["cached"] = True
-                data["cache_layer"] = "disk_sqlite"
-                return data
+                data["cached"] = not force_aqi_refresh
+                data["cache_layer"] = "disk_with_live_aqi" if force_aqi_refresh else "disk_sqlite"
+                return _attach_location_meta(data)
 
-        # 3. 全新地點尚未有任何快取：立即回傳快速基準預報並於背景抓取即時氣象（不阻塞首頁）
+        # 3. GPS 新位置或尚未有任何快取：若為 GPS 或要求即時空品，優先同步取得真實氣象；否則快速回傳並背景更新
+        if is_gps:
+            res = self._refresh_weather_sync(county, town, resolved_lat, resolved_lng, loc_key, force_aqi_refresh=True)
+            return _attach_location_meta(res)
+
         bootstrap = self._generate_realistic_forecast(county, town)
+        if force_aqi_refresh:
+            bootstrap["air_quality"] = self._resolve_air_quality(
+                county, town, resolved_lat, resolved_lng, loc_key, force_aqi_refresh=True
+            )
         bootstrap["source"] = "離線氣象備援模型（背景同步即時氣象中）"
         bootstrap["updated_at"] = datetime.now().isoformat()
         bootstrap["cached"] = False
@@ -436,9 +745,9 @@ class WeatherModule(BaseModule):
         memory_cache.set(ram_key, bootstrap, ttl_seconds=60, persist_disk=False)
         memory_cache.trigger_background(
             f"weather_refresh_{loc_key}",
-            lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key),
+            lambda: self._refresh_weather_sync(county, town, resolved_lat, resolved_lng, loc_key),
         )
-        return bootstrap
+        return _attach_location_meta(bootstrap)
 
     def on_startup(self) -> None:
         """啟動預熱：將預設地點快取載入 RAM，過期則於背景更新。"""
@@ -452,8 +761,85 @@ class WeatherModule(BaseModule):
             lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key),
         )
 
+    def _fetch_air_quality_moenv(self, county: str, town: str, lat: float, lng: float) -> Optional[Dict[str, Any]]:
+        """串接台灣環境部開放資料平臺 (AQX_P_432) 取得距離最近之官方地面測站實測 AQI / PM2.5 / PM10 / O3。"""
+        try:
+            params = urllib.parse.urlencode({
+                "api_key": Config.MOENV_API_KEY,
+                "limit": "1000",
+                "format": "json",
+            })
+            url = f"https://data.moenv.gov.tw/api/v2/aqx_p_432?{params}"
+            req = urllib.request.Request(
+                url,
+                headers={"Accept": "application/json", "User-Agent": "PersonalLifeDashboard/2.2"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            records = raw.get("records") or []
+            if not records:
+                return None
+
+            def _to_num(val, default=0.0):
+                try:
+                    s = str(val or "").strip()
+                    if not s or s in ("-", "ND", "N/A"):
+                        return default
+                    return float(s)
+                except Exception:
+                    return default
+
+            best_rec = None
+            best_dist = 1e9
+            town_short = town.rstrip("市鎮鄉區")
+            for rec in records:
+                aqi_v = _to_num(rec.get("aqi"), -1)
+                if aqi_v < 0:
+                    continue
+                site_name = str(rec.get("sitename") or "").strip()
+                r_lat = _to_num(rec.get("latitude"), 0.0)
+                r_lng = _to_num(rec.get("longitude"), 0.0)
+                if town_short and site_name == town_short:
+                    best_rec = rec
+                    break
+                if r_lat > 0 and r_lng > 0:
+                    dist = (r_lat - lat) ** 2 + (r_lng - lng) ** 2
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_rec = rec
+
+            if not best_rec:
+                return None
+
+            aqi_val = max(0, int(round(_to_num(best_rec.get("aqi"), 0))))
+            pm25 = round(_to_num(best_rec.get("pm2.5"), 0.0), 1)
+            pm10 = round(_to_num(best_rec.get("pm10"), 0.0), 1)
+            ozone_ppb = round(_to_num(best_rec.get("o3"), 0.0), 1)
+            site_name = str(best_rec.get("sitename") or town).strip()
+            pub_time = str(best_rec.get("publishtime") or "").strip()
+            meta = aqi_level_info(aqi_val)
+            return {
+                "aqi": aqi_val,
+                "pm2_5": pm25,
+                "pm10": pm10,
+                "ozone": ozone_ppb,
+                "ozone_unit": "ppb",
+                "station_name": f"環境部 {site_name}測站",
+                "observed_at": pub_time,
+                "level": meta["level"],
+                "label": meta["label"],
+                "advice": meta["advice"],
+                "source": f"台灣環境部地面測站（{site_name}測站實測）",
+            }
+        except Exception:
+            return None
+
     def _fetch_air_quality_open_meteo(self, lat: float, lng: float) -> Optional[Dict[str, Any]]:
-        """串接 Open-Meteo Air Quality API 取得即時 AQI、PM2.5、PM10 與臭氧濃度（免 API Key）。"""
+        """
+        串接 Open-Meteo Air Quality API 取得 PM2.5、PM10 與臭氧濃度（免 API Key）。
+        註：Open-Meteo 的 us_aqi 採 CAMS 全球模式 24 小時滑動平均，常與單小時即時 PM2.5 落差過大；
+        此處改依台灣環境部官方即時 AQI 公式由實際回傳的 PM2.5 / PM10 / O3 折算，確保數值一致且合理。
+        """
         try:
             params = urllib.parse.urlencode({
                 "latitude": f"{lat:.4f}",
@@ -464,27 +850,34 @@ class WeatherModule(BaseModule):
             url = f"https://air-quality-api.open-meteo.com/v1/air-quality?{params}"
             req = urllib.request.Request(
                 url,
-                headers={"Accept": "application/json", "User-Agent": "PersonalLifeDashboard/2.1"},
+                headers={"Accept": "application/json", "User-Agent": "PersonalLifeDashboard/2.2"},
             )
-            with urllib.request.urlopen(req, timeout=6) as resp:
+            with urllib.request.urlopen(req, timeout=8) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
             cur = raw.get("current") or {}
-            if cur.get("us_aqi") is None:
+            if cur.get("pm2_5") is None and cur.get("us_aqi") is None:
                 return None
-            aqi_val = max(0, int(round(float(cur.get("us_aqi")))))
-            pm25 = round(float(cur.get("pm2_5") or 0.0), 1)
-            pm10 = round(float(cur.get("pm10") or 0.0), 1)
-            ozone = round(float(cur.get("ozone") or 0.0), 1)
+            pm25 = round(max(0.0, float(cur.get("pm2_5") or 0.0)), 1)
+            pm10 = round(max(0.0, float(cur.get("pm10") or 0.0)), 1)
+            # Open-Meteo ozone 單位為 μg/m³，轉換為台灣常用之 ppb（約 ÷ 1.96）
+            ozone_ugm3 = max(0.0, float(cur.get("ozone") or 0.0))
+            ozone_ppb = round(ozone_ugm3 / 1.96, 1)
+            # 依台灣環境部標準由當前 PM2.5 / PM10 / O3 計算即時一致之 AQI（避免 CAMS 24h 模型高峰與當下 PM2.5 矛盾）
+            aqi_val = calc_taiwan_aqi_from_pollutants(pm25, pm10, ozone_ppb)
+            obs_time = str(cur.get("time") or "").replace("T", " ")
             meta = aqi_level_info(aqi_val)
             return {
                 "aqi": aqi_val,
                 "pm2_5": pm25,
                 "pm10": pm10,
-                "ozone": ozone,
+                "ozone": ozone_ppb,
+                "ozone_unit": "ppb",
+                "station_name": "衛星模式估算（填 MOENV_API_KEY 可切環境部測站）",
+                "observed_at": obs_time,
                 "level": meta["level"],
                 "label": meta["label"],
                 "advice": meta["advice"],
-                "source": "Open-Meteo 即時空氣品質監測",
+                "source": "Open-Meteo 衛星模式估算（依台灣 AQI 標準折算）",
             }
         except Exception:
             return None
@@ -824,16 +1217,40 @@ class WeatherModule(BaseModule):
         }
 
     def on_cron_tick(self, now_dt: datetime) -> None:
-        """排程更新：每日 06:00 與 16:00 準時強制刷新空氣品質（並同步更新天氣預報）。"""
-        if now_dt.hour in AQI_UPDATE_HOURS and now_dt.minute == 0:
-            settings = get_settings()
-            county, town = settings["county"], settings["town"]
-            lat, lng = self._resolve_coordinates(county, town, settings)
-            loc_key = f"{county}_{town}"
-            memory_cache.trigger_background(
-                f"weather_aqi_cron_{loc_key}_{now_dt.strftime('%Y%m%d%H')}",
-                lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=True),
-            )
+        """
+        排程更新：每日 06:00 與 16:00 準時刷新空氣品質（並具備錯過整點／休眠醒來自動補抓機制）。
+        - 若已進入最新 06:00 或 16:00 時段，但目前快取仍停在舊時段（例如電腦剛從休眠醒來或前次網路逾時），
+          每隔 10 分鐘內最多補抓一次直到成功對齊當下時段。
+        """
+        settings = get_settings()
+        county, town = settings["county"], settings["town"]
+        lat, lng = self._resolve_coordinates(county, town, settings)
+        loc_key = f"{county}_{town}"
+
+        current_slot = self._get_current_aqi_slot(now_dt)
+        existing = self._get_cached_air_quality(loc_key)
+        is_exact_trigger = now_dt.hour in AQI_UPDATE_HOURS and now_dt.minute == 0
+        needs_catchup = (
+            not isinstance(existing, dict)
+            or existing.get("schedule_slot") != current_slot
+            or "估算備援" in str(existing.get("source") or "")
+        )
+
+        if not (is_exact_trigger or needs_catchup):
+            return
+
+        # 避免網路異常時每分鐘連打：同一個時段補抓每 10 分鐘最多嘗試一次
+        attempt_key = f"aqi_cron_attempt_{loc_key}_{current_slot}"
+        if not is_exact_trigger:
+            attempted, is_fresh, _ = memory_cache.get(attempt_key)
+            if attempted and is_fresh:
+                return
+        memory_cache.set(attempt_key, True, ttl_seconds=600, persist_disk=False)
+
+        memory_cache.trigger_background(
+            f"weather_aqi_cron_{loc_key}",
+            lambda: self._refresh_weather_sync(county, town, lat, lng, loc_key, force_aqi_refresh=True),
+        )
 
 
 weather_module = WeatherModule()

@@ -1187,6 +1187,21 @@ export const StocksWidget = {
 
   render() {
     if (!currentContainer || !top5Data) return;
+    window.dispatchEvent(
+      new CustomEvent("dashboard:widget-data", {
+        detail: {
+          id: "stocks",
+          data: {
+            items: (top5Data.items || []).slice(0, 3),
+            totalItems: (top5Data.items || []).length,
+            favoritesCount: favoriteItems.length || favoriteCodes.size,
+            sseState,
+            marketOpen: Boolean(sseMeta.market_open),
+            updatedAt: top5Data.updated_at_display || "",
+          },
+        },
+      })
+    );
 
     const stats = top5Data.stats || {};
     const cachePill = top5Data._x_cache

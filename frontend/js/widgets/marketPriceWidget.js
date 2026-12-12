@@ -7,6 +7,10 @@
  */
 import { showToast, refreshIcons } from "../core/widgetRegistry.js";
 import {
+  getLocationState,
+  requestCurrentPosition,
+} from "../core/locationService.js";
+import {
   AUCTION_PRICE_BASIS_LABEL,
   MARKETS,
   QUICK_SEARCH_CHIPS,
@@ -71,6 +75,27 @@ let selectedPorkMarket = getSavedPorkMarket();
 let porkUnitMode = getSavedPorkUnitMode(); // 'both' | 'kg' | 'catty'
 let livestockVendorQuoteMap = {};
 let livestockSearchQuery = "";
+let isMarketLocating = false;
+let nearestMarketHint = ""; // e.g. "距當前位置約 11.2 km"
+let marketLocationListenerBound = false;
+
+function emitMarketSummary() {
+  window.dispatchEvent(
+    new CustomEvent("dashboard:widget-data", {
+      detail: {
+        id: "market",
+        data: {
+          selectedMarket,
+          selectedPorkMarket,
+          latestTradeDate: dataset?.latestTradeDate || "",
+          topSeasonalPicks: topSeasonalPicks.slice(0, 3),
+          nearestMarketHint,
+          totalCrops: analyzedCrops.length,
+        },
+      },
+    })
+  );
+}
 
 function escapeHtml(str = "") {
   return String(str)
@@ -943,7 +968,45 @@ export const MarketPriceWidget = {
   async mount(container) {
     currentContainer = container;
     this.bindGlobalViewWatcher();
+    this.bindGlobalLocationListener();
     await this.loadMarketData(selectedMarket, { forceRefresh: false });
+  },
+
+  bindGlobalLocationListener() {
+    if (marketLocationListenerBound) return;
+    marketLocationListenerBound = true;
+    window.addEventListener("dashboard:location-changed", async (evt) => {
+      const reason = evt?.detail?.reason;
+      const locState = evt?.detail?.state || getLocationState();
+      if (reason === "locating") {
+        isMarketLocating = true;
+        this.render();
+        return;
+      }
+      isMarketLocating = false;
+      if (locState.mode === "gps" && locState.gps) {
+        const nearestProduce = locState.gps.nearestProduceMarket;
+        const nearestPork = locState.gps.nearestPorkMarket;
+        if (nearestPork && nearestPork.value) {
+          selectedPorkMarket = nearestPork.value;
+          saveSelectedPorkMarket(nearestPork.value);
+          if (livestockDataset) {
+            this.recomputeLivestockAnalysis();
+          }
+        }
+        if (nearestProduce && nearestProduce.value) {
+          nearestMarketHint = `距當前位置約 ${nearestProduce.distanceKm} km`;
+          if (nearestProduce.value !== selectedMarket) {
+            await this.loadMarketData(nearestProduce.value, { forceRefresh: false });
+            return;
+          }
+        }
+      } else if (reason === "home_selected") {
+        nearestMarketHint = "";
+      }
+      this.render();
+      emitMarketSummary();
+    });
   },
 
   async refresh() {
@@ -976,6 +1039,7 @@ export const MarketPriceWidget = {
       syncShoppingListPricesWithLatest();
       isLoading = false;
       this.render();
+      emitMarketSummary();
       if (forceRefresh) {
         showToast(`已更新「${marketName}」最新行情（交易日 ${dataset.latestTradeDate}）`);
       }
@@ -987,6 +1051,7 @@ export const MarketPriceWidget = {
       analyzedVarieties = [];
       topSeasonalPicks = [];
       this.render();
+      emitMarketSummary();
     }
   },
 
@@ -1000,6 +1065,7 @@ export const MarketPriceWidget = {
     loadError = null;
     isLoading = false;
     this.render();
+    emitMarketSummary();
     showToast("已載入離線示範行情（僅供介面與試算預覽）");
   },
 
@@ -1396,9 +1462,19 @@ export const MarketPriceWidget = {
             </div>
           </div>
 
-          <!-- 市場選擇 + 右上角交易日明確標示 -->
+          <!-- 市場選擇 + 當前位置自動選最近市場 + 右上角交易日明確標示 -->
           <div class="flex flex-col items-stretch sm:items-end gap-2 w-full sm:w-auto">
-            <div class="flex items-center gap-2 w-full sm:w-auto">
+            <div class="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+              <button
+                type="button"
+                id="btn-market-gps"
+                class="ui-btn-secondary !h-10 !px-3 shrink-0 !text-xs ${nearestMarketHint ? "!border-emerald-400 !text-emerald-700 dark:!text-emerald-300" : ""}"
+                title="依手機／裝置目前 GPS 位置自動切換最近市場"
+                ${isMarketLocating ? "disabled" : ""}
+              >
+                <i data-lucide="${isMarketLocating ? "loader-2" : "locate-fixed"}" class="w-3.5 h-3.5 ${isMarketLocating ? "animate-spin" : ""}"></i>
+                <span>${isMarketLocating ? "定位中" : "最近市場"}</span>
+              </button>
               ${
                 activeMarketTab === "produce"
                   ? `
@@ -1423,7 +1499,17 @@ export const MarketPriceWidget = {
                 <span class="hidden sm:inline">更新行情</span>
               </button>
             </div>
-            ${tradeDateBadgeHtml}
+            <div class="flex items-center gap-1.5 flex-wrap justify-end">
+              ${
+                nearestMarketHint
+                  ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[11px] font-semibold">
+                      <i data-lucide="locate-fixed" class="w-3 h-3"></i>
+                      ${escapeHtml(nearestMarketHint)}
+                    </span>`
+                  : ""
+              }
+              ${tradeDateBadgeHtml}
+            </div>
           </div>
         </div>
 
@@ -1470,9 +1556,26 @@ export const MarketPriceWidget = {
       });
     });
 
+    const marketGpsBtn = currentContainer.querySelector("#btn-market-gps");
+    if (marketGpsBtn) {
+      marketGpsBtn.addEventListener("click", async () => {
+        try {
+          const gps = await requestCurrentPosition({ activateMode: true, forceFresh: true });
+          const targetLabel =
+            activeMarketTab === "livestock"
+              ? `${gps.nearestPorkMarket.value}（約 ${gps.nearestPorkMarket.distanceKm} km）`
+              : `${gps.nearestProduceMarket.label}（約 ${gps.nearestProduceMarket.distanceKm} km）`;
+          showToast(`已定位最近市場：${targetLabel}`);
+        } catch (err) {
+          showToast(err.message || "無法取得目前位置", 4500);
+        }
+      });
+    }
+
     const marketSelect = currentContainer.querySelector("#market-selector");
     if (marketSelect) {
       marketSelect.addEventListener("change", () => {
+        nearestMarketHint = "";
         this.loadMarketData(marketSelect.value, { forceRefresh: false });
       });
     }

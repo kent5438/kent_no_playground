@@ -227,19 +227,91 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             })
             return
 
-        # 3. 模組 1：中央氣象署 (CWA) 天氣預報 API
+        # 2.5 GPS 經緯度反查縣市/鄉鎮市區與精簡地址標籤
+        if path == "/api/location/resolve":
+            try:
+                lat_val = float(query.get("lat", [""])[0])
+                lng_val = float(query.get("lng", [""])[0])
+            except (TypeError, ValueError):
+                self._send_json({"ok": False, "error": "無效的經緯度參數 (lat, lng)"}, status=400)
+                return
+            resolved = weather_module.resolve_coordinates_to_location(lat_val, lng_val)
+            self._send_json(resolved)
+            return
+
+        # 3. 模組 1：中央氣象署 (CWA) 天氣預報 API（支援 GPS 經緯度與開啟即時重抓空品 refresh_aqi）
         if path == "/api/modules/weather":
             county = query.get("county", [None])[0]
             town = query.get("town", [None])[0]
+            label = query.get("label", [None])[0]
             refresh = query.get("refresh", ["false"])[0].lower() == "true"
-            data = weather_module.get_forecast(county=county, town=town, force_refresh=refresh)
+            refresh_aqi = query.get("refresh_aqi", ["false"])[0].lower() == "true"
+            lat_val = None
+            lng_val = None
+            if query.get("lat") and query.get("lng"):
+                try:
+                    lat_val = float(query["lat"][0])
+                    lng_val = float(query["lng"][0])
+                except (TypeError, ValueError):
+                    lat_val = None
+                    lng_val = None
+            data = weather_module.get_forecast(
+                county=county,
+                town=town,
+                force_refresh=refresh,
+                force_aqi_refresh=refresh_aqi,
+                lat=lat_val,
+                lng=lng_val,
+                location_label=label,
+            )
             self._send_json(data)
             return
 
-        # 4. 模組 2：住家周邊外食三選一 API
+        # 3.1 模組 1：空氣品質監測即時重抓端點（每次開啟頁面時呼叫）
+        if path == "/api/modules/weather/aqi":
+            county = query.get("county", [None])[0]
+            town = query.get("town", [None])[0]
+            refresh = query.get("refresh", ["true"])[0].lower() != "false"
+            lat_val = None
+            lng_val = None
+            if query.get("lat") and query.get("lng"):
+                try:
+                    lat_val = float(query["lat"][0])
+                    lng_val = float(query["lng"][0])
+                except (TypeError, ValueError):
+                    lat_val = None
+                    lng_val = None
+            data = weather_module.get_air_quality_live(
+                county=county,
+                town=town,
+                lat=lat_val,
+                lng=lng_val,
+                force_refresh=refresh,
+            )
+            self._send_json(data)
+            return
+
+        # 4. 模組 2：住家周邊 / 當前位置外食三選一 API
         if path == "/api/modules/dining":
             refresh_period = query.get("refresh", [None])[0]
-            data = dining_module.get_today_recommendations(force_refresh_period=refresh_period)
+            override_loc = None
+            if query.get("lat") and query.get("lng"):
+                try:
+                    override_loc = {
+                        "lat": float(query["lat"][0]),
+                        "lng": float(query["lng"][0]),
+                        "county": query.get("county", [None])[0],
+                        "town": query.get("town", [None])[0],
+                        "radius": int(query["radius"][0]) if query.get("radius") else None,
+                        "label": query.get("label", [None])[0],
+                        "is_gps": True,
+                    }
+                except (TypeError, ValueError):
+                    override_loc = None
+            data = dining_module.get_today_recommendations(
+                force_refresh_period=refresh_period,
+                override_location=override_loc,
+            )
             self._send_json(data)
             return
 
@@ -463,10 +535,27 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "settings": updated})
             return
 
-        # 手動觸發外食某時段重新抽選 3 間
+        # 手動觸發外食某時段重新抽選 3 間（支援當前 GPS 位置參數）
         if path == "/api/modules/dining/refresh":
             period = body.get("period", "all")
-            data = dining_module.get_today_recommendations(force_refresh_period=period)
+            override_loc = None
+            if body.get("lat") is not None and body.get("lng") is not None:
+                try:
+                    override_loc = {
+                        "lat": float(body["lat"]),
+                        "lng": float(body["lng"]),
+                        "county": body.get("county"),
+                        "town": body.get("town"),
+                        "radius": int(body["radius"]) if body.get("radius") is not None else None,
+                        "label": body.get("label"),
+                        "is_gps": True,
+                    }
+                except (TypeError, ValueError):
+                    override_loc = None
+            data = dining_module.get_today_recommendations(
+                force_refresh_period=period,
+                override_location=override_loc,
+            )
             self._send_json(data)
             return
 

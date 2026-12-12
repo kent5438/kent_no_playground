@@ -403,6 +403,11 @@ export const RecipesWidget = {
 
   render() {
     if (!currentContainer || !recipesData) return;
+    window.dispatchEvent(
+      new CustomEvent("dashboard:widget-data", {
+        detail: { id: "recipes", data: recipesData },
+      })
+    );
     const latest = recipesData.latest;
     const history = recipesData.history || [];
     const favorites = recipesData.favorites || [];

@@ -45,9 +45,39 @@ export class WidgetRegistry {
 
 export const widgetRegistry = new WidgetRegistry();
 
+let _iconFlushScheduled = false;
+let _lucideLoadListenerBound = false;
+
+function flushIconsNow() {
+  _iconFlushScheduled = false;
+  if (!window.lucide || typeof window.lucide.createIcons !== "function") {
+    if (!_lucideLoadListenerBound) {
+      _lucideLoadListenerBound = true;
+      window.addEventListener(
+        "load",
+        () => {
+          if (window.lucide && typeof window.lucide.createIcons === "function") {
+            if (document.querySelector("[data-lucide]")) {
+              window.lucide.createIcons();
+            }
+          }
+        },
+        { once: true }
+      );
+    }
+    return;
+  }
+  if (!document.querySelector("[data-lucide]")) return;
+  window.lucide.createIcons();
+}
+
 export function refreshIcons() {
-  if (window.lucide && typeof window.lucide.createIcons === "function") {
-    window.lucide.createIcons();
+  if (_iconFlushScheduled) return;
+  _iconFlushScheduled = true;
+  if (typeof queueMicrotask === "function") {
+    queueMicrotask(flushIconsNow);
+  } else {
+    Promise.resolve().then(flushIconsNow);
   }
 }
 

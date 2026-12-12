@@ -2,13 +2,45 @@
 <html lang="zh-Hant-TW" class="antialiased">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>每日生活與飲食儀表板 | Daily Life Dashboard</title>
-  <!-- Google Fonts: Inter + Noto Sans TC -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5f7fa" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0b0f17" media="(prefers-color-scheme: dark)" />
+  <title>生活飲食儀表板 | Daily Life Hub</title>
+  <!-- Pre-paint dark mode initialization (置於所有外部資源前，避免深色模式首屏閃白) -->
+  <script>
+    (function () {
+      try {
+        const saved = localStorage.getItem('theme_mode');
+        if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <!-- Critical Anti-FOUC CSS：在 Tailwind CDN 注入樣式前即隱藏 Modal、未啟用視圖與非當前裝置導覽列 -->
+  <style id="critical-anti-fouc">
+    html { background-color: #f4f6f9; color: #0f172a; }
+    html.dark { background-color: #0b0f17; color: #f1f5f9; }
+    .hidden { display: none; }
+    html.dark .dark\:hidden { display: none; }
+    html.dark .dark\:block { display: block; }
+    @media (min-width: 768px) {
+      .md\:hidden { display: none; }
+    }
+    #dashboard-main[data-active-view="overview"] #drilldown-bar,
+    #dashboard-main[data-active-view="overview"] #widget-slot-top,
+    #dashboard-main[data-active-view="overview"] #widget-slot-stocks,
+    #dashboard-main[data-active-view="overview"] #middle-grid,
+    #dashboard-main[data-active-view="overview"] #widget-slot-extensions,
+    #dashboard-main[data-active-view="overview"] #widget-slot-market {
+      display: none;
+    }
+  </style>
+  <!-- Google Fonts: Plus Jakarta Sans + Inter + Noto Sans TC -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <!-- Tailwind CSS (Modern Utility-First Design Framework) -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -16,47 +48,39 @@
       theme: {
         extend: {
           fontFamily: {
-            sans: ['"Inter"', '"Noto Sans TC"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+            sans: ['"Plus Jakarta Sans"', '"Inter"', '"Noto Sans TC"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
           },
           boxShadow: {
-            card: '0 1px 2px 0 rgba(0, 0, 0, 0.04), 0 1px 3px 0 rgba(0, 0, 0, 0.03)',
-            elevated: '0 10px 30px -10px rgba(15, 23, 42, 0.12)',
+            xs: '0 1px 2px 0 rgba(15, 23, 42, 0.04)',
+            card: '0 2px 8px -2px rgba(15, 23, 42, 0.05), 0 1px 3px 0 rgba(15, 23, 42, 0.03)',
+            elevated: '0 14px 36px -14px rgba(15, 23, 42, 0.18)',
           },
         },
       },
     };
   </script>
-  <!-- Pre-paint dark mode initialization -->
-  <script>
-    (function () {
-      const saved = localStorage.getItem('theme_mode');
-      if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-        document.documentElement.classList.add('dark');
-      }
-    })();
-  </script>
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
-<body class="bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 min-h-screen font-sans selection:bg-zinc-900 selection:text-white dark:selection:bg-zinc-100 dark:selection:text-zinc-900 pb-20 md:pb-12">
+<body class="app-body text-slate-900 dark:text-slate-100 min-h-screen font-sans selection:bg-sky-600 selection:text-white pb-24 md:pb-14">
 
-  <!-- 頂部現代化導覽列 (shadcn/ui App Shell) -->
-  <header class="sticky top-0 z-40 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/85 dark:bg-zinc-950/85 backdrop-blur-md">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-      <!-- Brand -->
-      <div class="flex items-center gap-3 min-w-0">
-        <div class="w-9 h-9 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex items-center justify-center shadow-sm shrink-0">
+  <!-- 頂部現代化導覽列 -->
+  <header class="sticky top-0 z-40 border-b border-slate-200/75 dark:border-slate-800/80 bg-white/85 dark:bg-slate-950/85 backdrop-blur-xl">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
+      <!-- Brand（點擊隨時回到總覽） -->
+      <button type="button" id="btn-brand-home" class="flex items-center gap-2.5 sm:gap-3 min-w-0 text-left group cursor-pointer" title="回到總覽首頁">
+        <div class="w-9 h-9 rounded-2xl bg-gradient-to-br from-slate-900 to-sky-900 dark:from-sky-400 dark:to-teal-300 text-white dark:text-slate-950 flex items-center justify-center shadow-sm shrink-0 group-hover:scale-105 transition-transform">
           <i data-lucide="sparkles" class="w-4 h-4"></i>
         </div>
         <div class="min-w-0">
-          <h1 class="text-sm sm:text-base font-bold tracking-tight truncate leading-tight">生活飲食儀表板</h1>
-          <p class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate hidden sm:block" id="header-location-label">載入地點中...</p>
+          <h1 class="text-sm sm:text-base font-extrabold tracking-tight truncate leading-tight text-slate-900 dark:text-white">生活飲食儀表板</h1>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[170px] sm:max-w-[220px]" id="header-location-label">載入地點中...</p>
         </div>
-      </div>
+      </button>
 
       <!-- 中央分段式模組切換導覽 (Desktop) -->
-      <nav class="hidden md:flex items-center bg-zinc-100/90 dark:bg-zinc-900 p-1 rounded-xl border border-zinc-200/60 dark:border-zinc-800" aria-label="模組檢視切換">
+      <nav class="hidden md:flex items-center bg-slate-100/90 dark:bg-slate-900/90 p-1 rounded-2xl border border-slate-200/70 dark:border-slate-800" aria-label="模組檢視切換">
         <button type="button" class="nav-pill active" data-view-nav="overview">
           <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i>
           <span>總覽</span>
@@ -71,56 +95,87 @@
         </button>
         <button type="button" class="nav-pill" data-view-nav="recipes">
           <i data-lucide="chef-hat" class="w-3.5 h-3.5"></i>
-          <span>自煮食譜</span>
+          <span>食譜</span>
         </button>
         <button type="button" class="nav-pill" data-view-nav="shopping">
           <i data-lucide="shopping-bag" class="w-3.5 h-3.5"></i>
-          <span>智慧採買</span>
+          <span>採買</span>
         </button>
         <button type="button" class="nav-pill" data-view-nav="market">
           <i data-lucide="sprout" class="w-3.5 h-3.5"></i>
-          <span>買菜行情</span>
+          <span>行情</span>
         </button>
         <button type="button" class="nav-pill" data-view-nav="stocks">
           <i data-lucide="trending-up" class="w-3.5 h-3.5"></i>
-          <span>價值股息</span>
+          <span>股息</span>
         </button>
       </nav>
 
-      <!-- 右側工具列 -->
-      <div class="flex items-center gap-2 shrink-0">
-        <div class="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 tabular-nums" id="live-clock">
+      <!-- 右側工具列（手機版精簡乾淨，不擁擠） -->
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div class="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums" id="live-clock">
           <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
           <span id="clock-text">--:--</span>
         </div>
+
+        <button type="button" id="btn-header-gps" class="icon-btn" title="定位至目前 GPS 位置" aria-label="定位至目前 GPS 位置">
+          <i data-lucide="locate-fixed" class="w-4 h-4"></i>
+        </button>
 
         <button type="button" id="btn-toggle-theme" class="icon-btn" title="切換淺色 / 深色主題" aria-label="切換淺色 / 深色主題">
           <i data-lucide="moon" class="w-4 h-4 dark:hidden"></i>
           <i data-lucide="sun" class="w-4 h-4 hidden dark:block"></i>
         </button>
 
-        <button type="button" id="btn-open-plugin-modal" class="icon-btn relative" title="系統狀態與模組管理" aria-label="系統狀態與模組管理">
+        <button type="button" id="btn-open-plugin-modal" class="icon-btn relative hidden sm:inline-flex" title="系統狀態與模組管理" aria-label="系統狀態與模組管理">
           <i data-lucide="blocks" class="w-4 h-4"></i>
-          <span id="plugin-count" class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[10px] font-bold flex items-center justify-center">6</span>
+          <span id="plugin-count" class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-slate-900 dark:bg-sky-400 text-white dark:text-slate-950 text-[10px] font-bold flex items-center justify-center">6</span>
         </button>
 
-        <button type="button" id="btn-open-settings" class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold transition-colors shadow-sm">
+        <button type="button" id="btn-open-settings" class="inline-flex items-center gap-1.5 h-9 px-3 sm:px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-950 text-xs font-bold transition-colors shadow-xs cursor-pointer">
           <i data-lucide="map-pin" class="w-3.5 h-3.5"></i>
-          <span class="hidden sm:inline">地點設定</span>
+          <span class="hidden sm:inline">地點</span>
         </button>
       </div>
     </div>
   </header>
 
-  <!-- 儀表板主容器 -->
-  <main id="dashboard-main" class="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-6" data-active-view="overview">
-    <!-- 模組 1：天氣預報 -->
+  <!-- 儀表板主容器（預設一律從總覽開始） -->
+  <main id="dashboard-main" class="max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 space-y-5" data-active-view="overview">
+    <!-- 細部頁面專用導覽列：返回總覽 + 快速切換其他功能（僅在進入細部模組時顯示） -->
+    <div id="drilldown-bar" class="drilldown-bar flex items-center justify-between gap-3 flex-wrap">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <button type="button" id="btn-back-to-overview" class="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-all active:scale-95 cursor-pointer shrink-0">
+          <i data-lucide="arrow-left" class="w-4 h-4"></i>
+          <span>總覽</span>
+        </button>
+        <div class="min-w-0">
+          <div class="text-[11px] font-semibold text-slate-400 dark:text-slate-500 hidden sm:block">生活儀表板 / 細部功能</div>
+          <h2 id="drilldown-module-title" class="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white truncate">功能檢視</h2>
+        </div>
+      </div>
+
+      <!-- 手機／平板單手快切其他模組（橫向滑動膠囊） -->
+      <div class="flex md:hidden items-center gap-1.5 overflow-x-auto market-chips-scroll w-full pb-0.5" aria-label="快速切換模組">
+        <button type="button" class="quick-sub-pill" data-view-nav="weather">天氣</button>
+        <button type="button" class="quick-sub-pill" data-view-nav="dining">外食</button>
+        <button type="button" class="quick-sub-pill" data-view-nav="recipes">自煮食譜</button>
+        <button type="button" class="quick-sub-pill" data-view-nav="shopping">智慧採買</button>
+        <button type="button" class="quick-sub-pill" data-view-nav="market">買菜行情</button>
+        <button type="button" class="quick-sub-pill" data-view-nav="stocks">價值股息</button>
+      </div>
+    </div>
+
+    <!-- 總覽首頁 Bento Hub（簡潔直覺、點擊各卡片再進入細部模組） -->
+    <section id="overview-hub" aria-label="今日生活總覽"></section>
+
+    <!-- 模組 1：天氣預報與空氣品質 -->
     <section id="widget-slot-top" data-slot-module="weather" aria-label="氣象資訊區"></section>
 
-    <!-- 模組 6：每日價值股息 Top 5（盤中 SSE 即時推播 + RAM 快取） -->
-    <section id="widget-slot-stocks" data-slot-module="stocks" aria-label="每日價值股息 Top 5"></section>
+    <!-- 模組 6：每日價值股息 Top 10 -->
+    <section id="widget-slot-stocks" data-slot-module="stocks" aria-label="每日價值股息 Top 10"></section>
 
-    <!-- 模組 2 & 3：外食三選一 + 每兩小時自煮正餐推薦 -->
+    <!-- 模組 2 & 3：外食三選一 + 自煮正餐食譜 -->
     <section id="middle-grid" class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <div id="widget-slot-left" data-slot-module="dining" class="lg:col-span-5 min-w-0" aria-label="今日三餐外食推薦"></div>
       <div id="widget-slot-right" data-slot-module="recipes" class="lg:col-span-7 min-w-0" aria-label="最新自煮正餐推薦與歷史紀錄"></div>
@@ -133,77 +188,126 @@
     <section id="widget-slot-market" data-slot-module="market" aria-label="今日買菜行情與比價"></section>
   </main>
 
-  <!-- 手機版底部導覽列 -->
-  <nav class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200 dark:border-zinc-800 px-1 py-1.5 grid grid-cols-7 gap-0.5" aria-label="手機導覽列">
+  <!-- 手機版精簡 5 鍵底部導覽列（寬敞好按、支援 iPhone 安全區域） -->
+  <nav class="mobile-bottom-nav md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/92 dark:bg-slate-950/92 backdrop-blur-xl border-t border-slate-200/85 dark:border-slate-800/90 px-2 pt-1.5 grid grid-cols-5 gap-1" aria-label="手機導覽列">
     <button type="button" class="mobile-nav-btn active" data-view-nav="overview">
-      <i data-lucide="layout-grid" class="w-4 h-4"></i>
+      <i data-lucide="layout-grid" class="w-5 h-5"></i>
       <span>總覽</span>
     </button>
-    <button type="button" class="mobile-nav-btn" data-view-nav="stocks">
-      <i data-lucide="trending-up" class="w-4 h-4"></i>
-      <span>股息</span>
-    </button>
     <button type="button" class="mobile-nav-btn" data-view-nav="weather">
-      <i data-lucide="cloud-sun" class="w-4 h-4"></i>
+      <i data-lucide="cloud-sun" class="w-5 h-5"></i>
       <span>天氣</span>
     </button>
     <button type="button" class="mobile-nav-btn" data-view-nav="dining">
-      <i data-lucide="utensils" class="w-4 h-4"></i>
+      <i data-lucide="utensils" class="w-5 h-5"></i>
       <span>外食</span>
     </button>
-    <button type="button" class="mobile-nav-btn" data-view-nav="recipes">
-      <i data-lucide="chef-hat" class="w-4 h-4"></i>
-      <span>食譜</span>
-    </button>
-    <button type="button" class="mobile-nav-btn" data-view-nav="shopping">
-      <i data-lucide="shopping-bag" class="w-4 h-4"></i>
+    <button type="button" class="mobile-nav-btn relative" data-view-nav="shopping">
+      <i data-lucide="shopping-bag" class="w-5 h-5"></i>
       <span>採買</span>
+      <span id="mobile-nav-shopping-badge" class="hidden absolute top-1 right-3 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center tabular-nums">0</span>
     </button>
-    <button type="button" class="mobile-nav-btn" data-view-nav="market">
-      <i data-lucide="sprout" class="w-4 h-4"></i>
-      <span>行情</span>
+    <button type="button" id="btn-open-more-sheet" class="mobile-nav-btn" aria-label="更多生活功能">
+      <i data-lucide="sliders-horizontal" class="w-5 h-5"></i>
+      <span>更多</span>
     </button>
   </nav>
 
+  <!-- 手機版「更多功能」底部滑出選單 (Bottom Sheet) -->
+  <div id="mobile-more-sheet" class="fixed inset-0 z-50 hidden bg-slate-950/55 backdrop-blur-xs flex items-end justify-center md:hidden" role="dialog" aria-modal="true" aria-label="更多功能選單">
+    <div class="mobile-sheet-panel w-full bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 rounded-t-3xl p-5 space-y-4 shadow-2xl animate-sheet-up">
+      <div class="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto"></div>
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="text-base font-extrabold text-slate-900 dark:text-white">更多生活功能</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400">快速前往其他細部模組與定位工具</p>
+        </div>
+        <button type="button" id="btn-close-more-sheet" class="icon-btn" aria-label="關閉選單">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2.5">
+        <button type="button" data-more-nav="recipes" class="more-sheet-tile">
+          <div class="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+            <i data-lucide="chef-hat" class="w-5 h-5"></i>
+          </div>
+          <span class="text-xs font-bold text-slate-800 dark:text-slate-100 mt-2">自煮食譜</span>
+        </button>
+        <button type="button" data-more-nav="market" class="more-sheet-tile">
+          <div class="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+            <i data-lucide="sprout" class="w-5 h-5"></i>
+          </div>
+          <span class="text-xs font-bold text-slate-800 dark:text-slate-100 mt-2">買菜行情</span>
+        </button>
+        <button type="button" data-more-nav="stocks" class="more-sheet-tile">
+          <div class="w-10 h-10 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+            <i data-lucide="trending-up" class="w-5 h-5"></i>
+          </div>
+          <span class="text-xs font-bold text-slate-800 dark:text-slate-100 mt-2">價值股息</span>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+        <button type="button" id="btn-more-gps" class="ui-btn-primary !h-11 !rounded-2xl !text-xs w-full">
+          <i data-lucide="locate-fixed" class="w-4 h-4"></i>
+          <span>使用目前 GPS 位置</span>
+        </button>
+        <button type="button" id="btn-more-settings" class="ui-btn-secondary !h-11 !rounded-2xl !text-xs w-full">
+          <i data-lucide="map-pin" class="w-4 h-4"></i>
+          <span>住家地點與半徑</span>
+        </button>
+        <button type="button" id="btn-more-theme" class="ui-btn-secondary !h-11 !rounded-2xl !text-xs w-full">
+          <i data-lucide="sun-moon" class="w-4 h-4"></i>
+          <span>切換深色 / 淺色</span>
+        </button>
+        <button type="button" id="btn-more-status" class="ui-btn-secondary !h-11 !rounded-2xl !text-xs w-full">
+          <i data-lucide="blocks" class="w-4 h-4"></i>
+          <span>系統與連線資訊</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- 詳細食譜彈出視窗 (Modal) -->
-  <div id="recipe-modal" class="fixed inset-0 z-50 hidden bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="recipe-modal-title">
-    <div class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
-      <div class="px-6 py-4 border-b border-zinc-200/80 dark:border-zinc-800 flex items-start justify-between gap-4">
+  <div id="recipe-modal" class="fixed inset-0 z-50 hidden bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="recipe-modal-title">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
+      <div class="px-5 sm:px-6 py-4 border-b border-slate-200/80 dark:border-slate-800 flex items-start justify-between gap-4">
         <div class="min-w-0">
           <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" id="recipe-modal-category">家常正餐</span>
-          <h2 id="recipe-modal-title" class="text-xl font-bold tracking-tight mt-1.5 text-zinc-900 dark:text-zinc-50">料理名稱</h2>
-          <p id="recipe-modal-subtitle" class="text-sm text-zinc-500 dark:text-zinc-400 mt-0.5"></p>
+          <h2 id="recipe-modal-title" class="text-lg sm:text-xl font-bold tracking-tight mt-1.5 text-slate-900 dark:text-slate-50">料理名稱</h2>
+          <p id="recipe-modal-subtitle" class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5"></p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
-          <button type="button" id="btn-modal-toggle-fav" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold transition-all hover:bg-rose-50 dark:hover:bg-rose-950/40" title="將完整食譜永久收藏至我的最愛">
+          <button type="button" id="btn-modal-toggle-fav" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold transition-all hover:bg-rose-50 dark:hover:bg-rose-950/40" title="將完整食譜永久收藏至我的最愛">
             <i data-lucide="heart" class="w-3.5 h-3.5"></i>
-            <span>收藏至我的最愛</span>
+            <span class="hidden sm:inline">收藏至我的最愛</span>
           </button>
           <button type="button" class="icon-btn" id="btn-close-recipe-modal" aria-label="關閉視窗">
             <i data-lucide="x" class="w-4 h-4"></i>
           </button>
         </div>
       </div>
-      <div class="p-6 overflow-y-auto custom-scrollbar space-y-5" id="recipe-modal-body"></div>
+      <div class="p-5 sm:p-6 overflow-y-auto custom-scrollbar space-y-5" id="recipe-modal-body"></div>
     </div>
   </div>
 
   <!-- 三菜一湯完整套餐檢視彈出視窗 (Meal Set Modal) -->
-  <div id="meal-set-modal" class="fixed inset-0 z-50 hidden bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="meal-set-modal-title">
-    <div class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
-      <div class="px-5 sm:px-6 py-4 border-b border-zinc-200/80 dark:border-zinc-800 flex items-start justify-between gap-4">
+  <div id="meal-set-modal" class="fixed inset-0 z-50 hidden bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="meal-set-modal-title">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
+      <div class="px-5 sm:px-6 py-4 border-b border-slate-200/80 dark:border-slate-800 flex items-start justify-between gap-4">
         <div class="min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300" id="meal-set-modal-theme">每日三菜一湯</span>
-            <span class="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums" id="meal-set-modal-meta"></span>
+            <span class="text-xs text-slate-500 dark:text-slate-400 tabular-nums" id="meal-set-modal-meta"></span>
           </div>
-          <h2 id="meal-set-modal-title" class="text-lg sm:text-xl font-bold tracking-tight mt-1.5 text-zinc-900 dark:text-zinc-50">三菜一湯套餐</h2>
-          <p id="meal-set-modal-subtitle" class="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 mt-0.5"></p>
+          <h2 id="meal-set-modal-title" class="text-lg sm:text-xl font-bold tracking-tight mt-1.5 text-slate-900 dark:text-slate-50">三菜一湯套餐</h2>
+          <p id="meal-set-modal-subtitle" class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5"></p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
-          <button type="button" id="btn-meal-set-modal-fav" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold transition-all hover:bg-rose-50 dark:hover:bg-rose-950/40" title="將整套三菜一湯永久收藏至我的最愛">
+          <button type="button" id="btn-meal-set-modal-fav" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold transition-all hover:bg-rose-50 dark:hover:bg-rose-950/40" title="將整套三菜一湯永久收藏至我的最愛">
             <i data-lucide="heart" class="w-3.5 h-3.5"></i>
-            <span>收藏整套</span>
+            <span class="hidden sm:inline">收藏整套</span>
           </button>
           <button type="button" class="icon-btn" id="btn-close-meal-set-modal" aria-label="關閉套餐視窗">
             <i data-lucide="x" class="w-4 h-4"></i>
@@ -215,19 +319,34 @@
   </div>
 
   <!-- 地點與住家座標設定彈出視窗 (Modal) -->
-  <div id="settings-modal" class="fixed inset-0 z-50 hidden bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
-    <div class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
-      <div class="px-6 py-4 border-b border-zinc-200/80 dark:border-zinc-800 flex items-start justify-between gap-4">
+  <div id="settings-modal" class="fixed inset-0 z-50 hidden bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
+      <div class="px-5 sm:px-6 py-4 border-b border-slate-200/80 dark:border-slate-800 flex items-start justify-between gap-4">
         <div>
-          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">全域偏好設定</span>
-          <h2 id="settings-modal-title" class="text-lg font-bold tracking-tight mt-1">地點、住家座標與搜尋半徑</h2>
-          <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">同步儲存於瀏覽器與 SQLite 資料庫</p>
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">全域地點與 GPS 設定</span>
+          <h2 id="settings-modal-title" class="text-lg font-bold tracking-tight mt-1">住家預設座標與搜尋半徑</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">同步儲存於瀏覽器與 SQLite 資料庫</p>
         </div>
         <button type="button" class="icon-btn" id="btn-close-settings-modal" aria-label="關閉設定">
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
       </div>
-      <form id="settings-form" class="p-6 overflow-y-auto space-y-4">
+      <form id="settings-form" class="p-5 sm:p-6 overflow-y-auto space-y-4">
+        <!-- 一鍵帶入目前 GPS 位置 -->
+        <div class="rounded-2xl bg-sky-50/90 dark:bg-sky-950/40 border border-sky-200/80 dark:border-sky-900 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+          <div class="min-w-0">
+            <div class="text-xs font-bold text-sky-900 dark:text-sky-200 flex items-center gap-1.5">
+              <i data-lucide="locate-fixed" class="w-3.5 h-3.5"></i>
+              <span>手機／裝置即時 GPS 定位</span>
+            </div>
+            <p class="text-[11px] text-sky-800/80 dark:text-sky-300/80 mt-0.5">可一鍵帶入目前經緯度與最近縣市鄉鎮</p>
+          </div>
+          <button type="button" id="btn-settings-fill-gps" class="ui-btn-primary !h-9 !px-3 !text-xs !bg-sky-600 hover:!bg-sky-700 !text-white shrink-0">
+            <i data-lucide="navigation" class="w-3.5 h-3.5"></i>
+            <span>帶入目前位置</span>
+          </button>
+        </div>
+
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label for="setting-county" class="form-label">縣市 (氣象預報)</label>
@@ -237,11 +356,6 @@
             <label for="setting-town" class="form-label">鄉鎮市區</label>
             <select id="setting-town" class="ui-input" required></select>
           </div>
-        </div>
-
-        <div class="rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200/70 dark:border-sky-900 px-3.5 py-2.5 text-xs text-sky-800 dark:text-sky-300 flex items-start gap-2">
-          <i data-lucide="info" class="w-4 h-4 shrink-0 mt-0.5"></i>
-          <span>切換縣市鄉鎮時會自動更新中心座標，您也可於下方微調住家經緯度與外食搜尋半徑。</span>
         </div>
 
         <div class="grid grid-cols-3 gap-3">
@@ -259,7 +373,7 @@
           </div>
         </div>
 
-        <div class="pt-4 border-t border-zinc-200/80 dark:border-zinc-800 flex items-center justify-between gap-3 flex-wrap">
+        <div class="pt-4 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 flex-wrap">
           <button type="button" class="ui-btn-secondary text-xs" id="btn-reset-zhudong">
             <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
             <span>重設新竹縣竹東鎮</span>
@@ -274,24 +388,24 @@
   </div>
 
   <!-- 模組與系統狀態彈出視窗 (Plugin Modal) -->
-  <div id="plugin-modal" class="fixed inset-0 z-50 hidden bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="plugin-modal-title">
-    <div class="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
-      <div class="px-6 py-4 border-b border-zinc-200/80 dark:border-zinc-800 flex items-start justify-between gap-4">
+  <div id="plugin-modal" class="fixed inset-0 z-50 hidden bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="plugin-modal-title">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-modal-in">
+      <div class="px-5 sm:px-6 py-4 border-b border-slate-200/80 dark:border-slate-800 flex items-start justify-between gap-4">
         <div>
           <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">系統與模組管理</span>
           <h2 id="plugin-modal-title" class="text-lg font-bold tracking-tight mt-1">模組化服務與連線資訊</h2>
-          <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Tailwind CSS + Lucide Icons 現代化元件架構</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">漸進式總覽導向 · 跨裝置行動體驗</p>
         </div>
         <button type="button" class="icon-btn" id="btn-close-plugin-modal" aria-label="關閉模組管理">
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
       </div>
-      <div class="p-6 overflow-y-auto custom-scrollbar space-y-5" id="plugin-modal-body"></div>
+      <div class="p-5 sm:p-6 overflow-y-auto custom-scrollbar space-y-5" id="plugin-modal-body"></div>
     </div>
   </div>
 
   <!-- Toast 通知容器 -->
-  <div id="toast-container" class="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 flex flex-col gap-2 max-w-sm pointer-events-none" aria-live="polite"></div>
+  <div id="toast-container" class="fixed bottom-24 md:bottom-6 right-4 sm:right-6 left-4 sm:left-auto z-50 flex flex-col gap-2 max-w-sm sm:ml-auto pointer-events-none" aria-live="polite"></div>
 
   <script type="module" src="/js/main.js"></script>
 </body>
