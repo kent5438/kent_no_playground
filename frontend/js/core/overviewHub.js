@@ -511,7 +511,10 @@ export class OverviewHub {
     );
     setTextIfChanged(this.refs["weather-icon"], cur?.icon || "🌤️");
 
-    setTextIfChanged(this.refs["aqi-value"], aqi ? String(aqi.aqi) : "--");
+    const aqiStationShort = aqi?.station_name
+      ? String(aqi.station_name).replace(/^環境部\s*/, "").split("（")[0].trim()
+      : "";
+    setTextIfChanged(this.refs["aqi-value"], aqi?.aqi != null ? String(aqi.aqi) : "--");
     setClassIfChanged(
       this.refs["aqi-value"],
       `text-xl font-black tabular-nums leading-none mt-0.5 ${aqiStyle.num}`
@@ -525,7 +528,7 @@ export class OverviewHub {
     setTextIfChanged(
       this.refs["aqi-detail"],
       aqi
-        ? `PM2.5 ${aqi.pm2_5} · PM10 ${aqi.pm10}${aqiTimeStr ? ` · ${aqiTimeStr}` : ""}`
+        ? `${aqiStationShort ? `${aqiStationShort} · ` : ""}PM2.5 ${aqi.pm2_5 ?? "--"} · PM10 ${aqi.pm10 ?? "--"}${aqiTimeStr ? ` · ${aqiTimeStr}` : ""}`
         : "每次開啟自動即時重抓"
     );
 
