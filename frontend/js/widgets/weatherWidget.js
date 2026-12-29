@@ -227,7 +227,10 @@ export const WeatherWidget = {
       : "";
     const aqiScheduleText = aqi.update_schedule || "開啟即重抓 · 每日 06:00 / 16:00 排程";
     const aqiSourceText = aqi.source || "";
+    const aqiStationText = aqi.station_name || "";
+    const aqiPollutantText = aqi.pollutant || "";
     const aqiOzoneUnit = aqi.ozone_unit || "ppb";
+    const fmtAqiVal = (v) => (v !== null && v !== undefined && v !== "" ? v : "--");
     const aqiTheme = aqiThemeMap[aqi.level] || aqiThemeMap.good;
     const aqiBarPct = Math.max(6, Math.min(100, Math.round((Number(aqi.aqi) / 200) * 100)));
 
@@ -357,7 +360,7 @@ export const WeatherWidget = {
               <div class="flex items-start sm:items-center gap-3.5 sm:gap-4">
                 <div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-700 flex flex-col items-center justify-center shadow-sm shrink-0">
                   <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">AQI</span>
-                  <span class="text-2xl sm:text-3xl font-black tabular-nums leading-none mt-0.5 ${aqiTheme.num}">${aqi.aqi}</span>
+                  <span class="text-2xl sm:text-3xl font-black tabular-nums leading-none mt-0.5 ${aqiTheme.num}">${fmtAqiVal(aqi.aqi)}</span>
                 </div>
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-2 flex-wrap">
@@ -368,6 +371,21 @@ export const WeatherWidget = {
                     <span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs sm:text-sm font-bold shadow-sm ${aqiTheme.badge}">
                       ${aqi.label}
                     </span>
+                    ${
+                      aqiStationText
+                        ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/85 dark:bg-slate-900/85 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700">
+                            <i data-lucide="radio" class="w-3 h-3 text-sky-500"></i>
+                            <span>${aqiStationText}</span>
+                          </span>`
+                        : ""
+                    }
+                    ${
+                      aqiPollutantText
+                        ? `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-900/5 dark:bg-white/10 text-slate-700 dark:text-slate-200">
+                            指標污染物：${aqiPollutantText}
+                          </span>`
+                        : ""
+                    }
                     <button
                       type="button"
                       id="btn-aqi-refresh"
@@ -393,21 +411,24 @@ export const WeatherWidget = {
               </div>
 
               <!-- 右側：放大版 PM2.5 / PM10 / 臭氧數值格 -->
-              <div class="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0 md:min-w-[300px]">
+              <div class="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0 md:min-w-[310px]">
                 <div class="rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/70 dark:border-slate-800 px-3 py-2.5 text-center">
                   <div class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">PM2.5</div>
-                  <div class="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-50 tabular-nums mt-0.5">${aqi.pm2_5}</div>
+                  <div class="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-50 tabular-nums mt-0.5">${fmtAqiVal(aqi.pm2_5)}</div>
                   <div class="text-[10px] text-slate-400">μg/m³</div>
+                  ${aqi.pm2_5_avg != null ? `<div class="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">均 ${aqi.pm2_5_avg}</div>` : ""}
                 </div>
                 <div class="rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/70 dark:border-slate-800 px-3 py-2.5 text-center">
                   <div class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">PM10</div>
-                  <div class="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-50 tabular-nums mt-0.5">${aqi.pm10}</div>
+                  <div class="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-50 tabular-nums mt-0.5">${fmtAqiVal(aqi.pm10)}</div>
                   <div class="text-[10px] text-slate-400">μg/m³</div>
+                  ${aqi.pm10_avg != null ? `<div class="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">均 ${aqi.pm10_avg}</div>` : ""}
                 </div>
                 <div class="rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/70 dark:border-slate-800 px-3 py-2.5 text-center">
                   <div class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">臭氧 O₃</div>
-                  <div class="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-50 tabular-nums mt-0.5">${aqi.ozone ?? "--"}</div>
+                  <div class="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-50 tabular-nums mt-0.5">${fmtAqiVal(aqi.ozone)}</div>
                   <div class="text-[10px] text-slate-400">${aqiOzoneUnit}</div>
+                  ${aqi.o3_8hr != null ? `<div class="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">8h均 ${aqi.o3_8hr}</div>` : ""}
                 </div>
               </div>
             </div>

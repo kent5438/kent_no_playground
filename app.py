@@ -138,6 +138,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 },
                 "api_keys_configured": {
                     "cwa": Config.has_valid_key(Config.CWA_API_KEY),
+                    "moenv": Config.has_valid_key(Config.MOENV_API_KEY),
                     "google_maps": Config.has_valid_key(Config.GOOGLE_MAPS_API_KEY),
                     "llm": Config.has_valid_key(Config.LLM_API_KEY),
                 },
