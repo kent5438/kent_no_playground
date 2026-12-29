@@ -658,40 +658,48 @@ export function renderLivestockTabHtml({
     <div class="space-y-7">
       ${warningBannerHtml}
 
-      <!-- 肉類／家禽／雞蛋 即時部位搜尋與快選 -->
-      <section aria-label="肉類、家禽與雞蛋即時搜尋" class="rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 p-4 space-y-3">
-        <div class="flex items-center justify-between gap-2 flex-wrap">
-          <div class="flex items-center gap-2">
-            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold">
-              <i data-lucide="search" class="w-3.5 h-3.5"></i>
-              <span>肉攤部位快查 · 攤商報價比價</span>
-            </span>
+      <!-- 肉類／家禽／雞蛋 即時部位搜尋與快選（統一醒目 Search Dock） -->
+      <section aria-label="肉類、家禽與雞蛋即時搜尋" class="space-y-3.5">
+        <div class="ui-search-dock space-y-3" data-search-theme="emerald">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="ui-search-dock-pill">
+                <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                <span>肉攤部位快查 · 攤商報價比價</span>
+              </span>
+              <span class="text-xs text-zinc-500 dark:text-zinc-400">支援梅花排骨、五花肉、松阪豬、雞腿、雞蛋</span>
+            </div>
+            <kbd class="ui-search-kbd" title="按 / 快速聚焦搜尋欄">/</kbd>
           </div>
-          <span class="text-[11px] text-zinc-500 dark:text-zinc-400">支援搜尋梅花排骨、五花肉、松阪豬、雞腿、雞蛋等部位</span>
-        </div>
 
-        <div class="relative">
-          <i data-lucide="search" class="w-5 h-5 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-          <input
-            id="livestock-search-input"
-            type="search"
-            autocomplete="off"
-            value="${escapeHtml(livestockSearchQuery)}"
-            placeholder="搜尋肉品、部位或雞蛋，如：梅花排、梅花排骨、松阪豬、雞腿、雞蛋..."
-            class="w-full h-12 pl-11 pr-12 rounded-2xl border-2 border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-50 text-base font-medium focus:border-emerald-600 dark:focus:border-emerald-400 focus:outline-none transition-colors shadow-sm"
-          />
-          <button
-            type="button"
-            id="btn-livestock-search-clear"
-            aria-label="清除肉品搜尋"
-            class="${livestockSearchQuery ? "" : "hidden"} absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center"
-          >
-            <i data-lucide="x" class="w-4 h-4"></i>
-          </button>
-        </div>
+          <div class="ui-search-shell">
+            <span class="ui-search-icon-badge">
+              <i data-lucide="search" class="w-4 h-4"></i>
+            </span>
+            <input
+              id="livestock-search-input"
+              data-module-search-input
+              type="search"
+              autocomplete="off"
+              value="${escapeHtml(livestockSearchQuery)}"
+              placeholder="搜尋肉品、部位或雞蛋，如：梅花排、五花肉、松阪豬、雞腿、雞蛋..."
+              class="ui-search-input"
+            />
+            <button
+              type="button"
+              id="btn-livestock-search-clear"
+              aria-label="清除肉品搜尋"
+              class="ui-search-clear-btn ${livestockSearchQuery ? "" : "hidden"}"
+            >
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+              <span>清除</span>
+            </button>
+          </div>
 
-        <div class="flex items-center gap-2 overflow-x-auto sm:flex-wrap pb-0.5 market-chips-scroll" aria-label="常用肉類部位快選">
-          ${searchChipsHtml}
+          <div class="flex items-center gap-2 overflow-x-auto sm:flex-wrap pb-0.5 market-chips-scroll" aria-label="常用肉類部位快選">
+            <span class="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0">熱門快搜：</span>
+            ${searchChipsHtml}
+          </div>
         </div>
 
         <div id="livestock-search-results-wrap"></div>

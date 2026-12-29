@@ -938,3 +938,265 @@
   pointer-events: auto;
   animation: toastIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
+
+/* ============================================================================
+   Unified Module Search Dock Design System (跨模組一致、醒目且直覺的搜尋區)
+   ============================================================================ */
+.ui-search-dock {
+  --search-accent: #0284c7;
+  --search-accent-soft: rgba(14, 165, 233, 0.1);
+  --search-accent-border: rgba(56, 189, 248, 0.42);
+  --search-accent-ring: rgba(14, 165, 233, 0.2);
+  --search-dock-bg: linear-gradient(135deg, rgba(240, 249, 255, 0.92), rgba(248, 250, 252, 0.96));
+
+  position: relative;
+  border-radius: 1.25rem;
+  border: 1.5px solid var(--search-accent-border);
+  background: var(--search-dock-bg);
+  padding: 0.95rem 1rem;
+  box-shadow: 0 4px 16px -6px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ui-search-dock:focus-within {
+  border-color: var(--search-accent);
+  box-shadow: 0 0 0 4px var(--search-accent-ring), 0 8px 24px -10px rgba(15, 23, 42, 0.14);
+}
+
+.dark .ui-search-dock {
+  --search-accent: #38bdf8;
+  --search-accent-soft: rgba(56, 189, 248, 0.14);
+  --search-accent-border: rgba(56, 189, 248, 0.34);
+  --search-accent-ring: rgba(56, 189, 248, 0.22);
+  --search-dock-bg: linear-gradient(135deg, rgba(12, 25, 41, 0.88), rgba(15, 23, 42, 0.92));
+  box-shadow: 0 6px 20px -8px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* 主題色變體：各模組維持專屬識別色，同時共享一致搜尋架構 */
+.ui-search-dock[data-search-theme="emerald"] {
+  --search-accent: #059669;
+  --search-accent-soft: rgba(16, 185, 129, 0.12);
+  --search-accent-border: rgba(16, 185, 129, 0.42);
+  --search-accent-ring: rgba(16, 185, 129, 0.2);
+  --search-dock-bg: linear-gradient(135deg, rgba(236, 253, 245, 0.94), rgba(248, 250, 252, 0.96));
+}
+
+.dark .ui-search-dock[data-search-theme="emerald"] {
+  --search-accent: #34d399;
+  --search-accent-soft: rgba(52, 211, 153, 0.14);
+  --search-accent-border: rgba(52, 211, 153, 0.34);
+  --search-accent-ring: rgba(52, 211, 153, 0.22);
+  --search-dock-bg: linear-gradient(135deg, rgba(6, 36, 29, 0.82), rgba(15, 23, 42, 0.92));
+}
+
+.ui-search-dock[data-search-theme="rose"] {
+  --search-accent: #e11d48;
+  --search-accent-soft: rgba(244, 63, 94, 0.1);
+  --search-accent-border: rgba(251, 113, 133, 0.45);
+  --search-accent-ring: rgba(244, 63, 94, 0.18);
+  --search-dock-bg: linear-gradient(135deg, rgba(255, 241, 242, 0.94), rgba(255, 247, 237, 0.86));
+}
+
+.dark .ui-search-dock[data-search-theme="rose"] {
+  --search-accent: #fb7185;
+  --search-accent-soft: rgba(251, 113, 133, 0.14);
+  --search-accent-border: rgba(251, 113, 133, 0.34);
+  --search-accent-ring: rgba(251, 113, 133, 0.22);
+  --search-dock-bg: linear-gradient(135deg, rgba(44, 15, 25, 0.8), rgba(15, 23, 42, 0.92));
+}
+
+.ui-search-dock[data-search-theme="amber"] {
+  --search-accent: #d97706;
+  --search-accent-soft: rgba(245, 158, 11, 0.12);
+  --search-accent-border: rgba(251, 191, 36, 0.5);
+  --search-accent-ring: rgba(245, 158, 11, 0.2);
+  --search-dock-bg: linear-gradient(135deg, rgba(255, 251, 235, 0.95), rgba(255, 247, 237, 0.9));
+}
+
+.dark .ui-search-dock[data-search-theme="amber"] {
+  --search-accent: #fbbf24;
+  --search-accent-soft: rgba(251, 191, 36, 0.14);
+  --search-accent-border: rgba(251, 191, 36, 0.34);
+  --search-accent-ring: rgba(251, 191, 36, 0.22);
+  --search-dock-bg: linear-gradient(135deg, rgba(42, 26, 8, 0.8), rgba(15, 23, 42, 0.92));
+}
+
+.ui-search-shell {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3rem;
+  padding: 0.3rem 0.45rem 0.3rem 0.65rem;
+  border-radius: 0.95rem;
+  border: 2px solid rgba(148, 163, 184, 0.45);
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ui-search-shell:focus-within {
+  border-color: var(--search-accent);
+  box-shadow: 0 0 0 3px var(--search-accent-ring);
+}
+
+.dark .ui-search-shell {
+  border-color: rgba(71, 85, 105, 0.85);
+  background: #0b0f17;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.ui-search-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.65rem;
+  background: var(--search-accent-soft);
+  color: var(--search-accent);
+  flex-shrink: 0;
+}
+
+.ui-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 2.35rem;
+  border: 0;
+  background: transparent;
+  color: #0f172a;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  outline: none;
+}
+
+.ui-search-input::placeholder {
+  color: #94a3b8;
+  font-weight: 400;
+}
+
+.dark .ui-search-input {
+  color: #f8fafc;
+}
+
+.dark .ui-search-input::placeholder {
+  color: #64748b;
+}
+
+/* 隱藏瀏覽器原生醜陋小叉，統一使用高辨識度清除按鈕 */
+.ui-search-input::-webkit-search-cancel-button,
+.ui-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.ui-search-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 2rem;
+  padding: 0 0.6rem;
+  border-radius: 0.6rem;
+  border: 1px solid rgba(203, 213, 225, 0.9);
+  background: #f8fafc;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.ui-search-clear-btn:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.dark .ui-search-clear-btn {
+  border-color: #334155;
+  background: #1e293b;
+  color: #cbd5e1;
+}
+
+.dark .ui-search-clear-btn:hover {
+  background: rgba(127, 29, 29, 0.55);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+}
+
+.ui-search-kbd {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.4rem;
+  padding: 0 0.35rem;
+  border-radius: 0.4rem;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(255, 255, 255, 0.85);
+  color: #64748b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+@media (min-width: 768px) {
+  .ui-search-kbd {
+    display: inline-flex;
+  }
+}
+
+.dark .ui-search-kbd {
+  border-color: rgba(71, 85, 105, 0.8);
+  background: rgba(15, 23, 42, 0.9);
+  color: #94a3b8;
+}
+
+.ui-search-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  height: 2.25rem;
+  padding: 0 0.9rem;
+  border-radius: 0.7rem;
+  background: var(--search-accent);
+  color: #ffffff;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 0.15s ease, transform 0.12s ease;
+  white-space: nowrap;
+}
+
+.ui-search-action-btn:hover {
+  filter: brightness(1.06);
+}
+
+.ui-search-action-btn:active {
+  transform: scale(0.97);
+}
+
+.dark .ui-search-action-btn {
+  color: #0b0f17;
+}
+
+.ui-search-dock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  background: var(--search-accent-soft);
+  color: var(--search-accent);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+@media (min-width: 640px) {
+  .ui-search-dock {
+    padding: 1.05rem 1.2rem;
+  }
+}

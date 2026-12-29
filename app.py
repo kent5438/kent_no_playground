@@ -31,13 +31,15 @@ from backend.modules.dining.service import dining_module
 from backend.modules.recipes.service import recipes_module
 from backend.modules.shopping.service import shopping_module
 from backend.modules.stocks.service import stocks_module
+from backend.modules.news.service import news_module
 
-# 註冊核心與擴充模組（含每日價值股息 Top 5）
+# 註冊核心與擴充模組（含每日價值股息 Top 10、總覽即時新聞快報）
 registry.register(weather_module)
 registry.register(dining_module)
 registry.register(recipes_module)
 registry.register(shopping_module)
 registry.register(stocks_module)
+registry.register(news_module)
 
 GZIP_MIN_SIZE = 1000
 COMPRESSIBLE_MIME_PREFIXES = ("text/", "application/javascript", "application/json", "image/svg+xml")
@@ -218,6 +220,21 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/stocks/favorites":
             data = stocks_module.list_favorites()
             self._send_json(data)
+            return
+
+        # 1.12 PTT 股版近期 5 檔網友熱選標的（全數套用現行估值與評分模型）
+        if path == "/api/stocks/ptt-top5":
+            refresh = query.get("refresh", ["false"])[0].lower() == "true"
+            t0 = time.perf_counter()
+            data, cache_status = stocks_module.get_ptt_top5(force_refresh=refresh)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+            self._send_json(
+                data,
+                extra_headers={
+                    "X-Cache": cache_status,
+                    "X-Response-Time-Ms": f"{elapsed_ms}",
+                },
+            )
             return
 
         # 2. 使用者地點與座標偏好設定 API
@@ -474,6 +491,27 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": f"MOA Retail 615 proxy error: {exc}"}, status=502)
             return
 
+        # 8. 模組 7：總覽 AI 與國內外即時焦點 10 則（每次開啟／重整預設 refresh=true 即時更新）
+        if path == "/api/modules/news":
+            county = query.get("county", [None])[0]
+            town = query.get("town", [None])[0]
+            refresh = query.get("refresh", ["true"])[0].lower() != "false"
+            t0 = time.perf_counter()
+            data = news_module.get_news_brief(
+                county=county,
+                town=town,
+                force_refresh=refresh,
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+            self._send_json(
+                data,
+                extra_headers={
+                    "X-News-Live": "1" if data.get("is_live") else "0",
+                    "X-Response-Time-Ms": f"{elapsed_ms}",
+                },
+            )
+            return
+
         # 靜態前端檔案服務
         self._serve_static(path)
 
@@ -503,6 +541,12 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 },
                 status=202,
             )
+            return
+
+        # 模組 6：立即重新爬取 PTT 股版近期 5 檔熱選標的並重新套用估值估算
+        if path == "/api/stocks/ptt-top5/refresh":
+            data, cache_status = stocks_module.get_ptt_top5(force_refresh=True)
+            self._send_json(data, extra_headers={"X-Cache": cache_status})
             return
 
         # 模組 6：切換股市「我的最愛」收藏（新增或取消）
@@ -658,6 +702,63 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             )
             data = recipes_module.get_dashboard_data(force_generate_new=False)
             self._send_json({"ok": res.get("ok", False), "result": res, "data": data})
+            return
+
+        # 模組 3：解析並修飾使用者自訂食譜（自動判斷菜名、萃取食材與調味料、修飾烹飪流程）
+        if path == "/api/modules/recipes/custom-recipe/parse":
+            res = recipes_module.parse_custom_recipe(
+                raw_text=body.get("raw_text", ""),
+                user_title=body.get("title", ""),
+                ingredients_text=body.get("ingredients_text", ""),
+                servings=body.get("servings", "2 人份"),
+                dish_type_hint=body.get("dish_type_hint", "auto"),
+                polish_steps=bool(body.get("polish_steps", True)),
+            )
+            if not res.get("ok"):
+                self._send_json(res, status=400)
+                return
+            self._send_json(res)
+            return
+
+        # 模組 3：將自訂食譜永久加入「我的最愛」（可選擇同步匯入所需食材至採買清單）
+        if path == "/api/modules/recipes/custom-recipe/save":
+            recipe_payload = body.get("recipe")
+            source_label = body.get("source_label", "自訂食譜")
+            res = recipes_module.save_custom_recipe_to_favorites(
+                recipe=recipe_payload,
+                source_label=source_label,
+            )
+            if not res.get("ok"):
+                self._send_json(res, status=400)
+                return
+
+            imported_res = None
+            if body.get("add_to_shopping"):
+                memory_cache.delete("shopping_dashboard")
+                selected_ings = body.get("selected_ingredients")
+                saved_recipe = res.get("recipe") or recipe_payload or {}
+                ings_to_import = (
+                    selected_ings
+                    if isinstance(selected_ings, list) and len(selected_ings) > 0
+                    else (saved_recipe.get("ingredients") or [])
+                )
+                imported_res = shopping_module.import_from_recipe(
+                    recipe_title=saved_recipe.get("title", "自訂食譜"),
+                    ingredients=ings_to_import,
+                    include_seasonings=bool(body.get("include_seasonings", False)),
+                    seasonings=saved_recipe.get("seasonings") or [],
+                    location=body.get("location", ""),
+                    google_maps_url=body.get("google_maps_url", ""),
+                    urgency=body.get("urgency", "urgent"),
+                )
+
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({
+                "ok": True,
+                "result": res,
+                "imported": imported_res,
+                "data": data,
+            })
             return
 
         # 模組 3：依據使用者輸入的食材產出專屬食譜

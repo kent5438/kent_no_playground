@@ -34,6 +34,9 @@ from backend.modules.recipes.meal_set_engine import (
     build_from_favorites_via_llm,
     generate_meal_set_local,
 )
+from backend.modules.recipes.custom_recipe_engine import (
+    parse_and_polish_custom_recipe,
+)
 
 SCHEDULE_SLOTS = ["06:00", "08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00"]
 
@@ -720,6 +723,8 @@ class RecipesModule(BaseModule):
             normalized["role"] = str(raw.get("role")).strip()
         if "from_favorite" in raw:
             normalized["from_favorite"] = bool(raw.get("from_favorite"))
+        if raw.get("is_custom"):
+            normalized["is_custom"] = True
         return normalized
 
     def get_dashboard_data(self, force_generate_new: bool = False) -> Dict[str, Any]:
@@ -1009,6 +1014,104 @@ class RecipesModule(BaseModule):
                 ).rowcount
                 return {"ok": deleted > 0, "deleted": deleted}
         return {"ok": False, "deleted": 0, "error": "請提供 fav_id 或 recipe_key"}
+
+    # ==========================================================
+    # 功能 1B：自訂填入食譜（自動判斷菜名、修飾流程、加入我的最愛）
+    # ==========================================================
+    def parse_custom_recipe(
+        self,
+        raw_text: str,
+        user_title: str = "",
+        ingredients_text: str = "",
+        servings: str = "2 人份",
+        dish_type_hint: str = "auto",
+        polish_steps: bool = True,
+    ) -> Dict[str, Any]:
+        return parse_and_polish_custom_recipe(
+            raw_text=raw_text,
+            user_title=user_title,
+            ingredients_text=ingredients_text,
+            servings=servings,
+            dish_type_hint=dish_type_hint,
+            polish_steps=polish_steps,
+            normalize_recipe_fn=self._normalize_recipe,
+        )
+
+    def save_custom_recipe_to_favorites(
+        self,
+        recipe: Dict[str, Any],
+        source_label: str = "自訂食譜",
+    ) -> Dict[str, Any]:
+        """將自訂食譜寫入或更新於永久我的最愛（若菜名已存在則更新內容而非取消收藏）。"""
+        if not isinstance(recipe, dict) or not str(recipe.get("title") or "").strip():
+            return {"ok": False, "error": "請提供有效的自訂食譜與菜名"}
+
+        recipe_copy = copy.deepcopy(recipe)
+        recipe_copy["is_custom"] = True
+        tags = recipe_copy.get("tags") if isinstance(recipe_copy.get("tags"), list) else []
+        if "自訂食譜" not in tags:
+            recipe_copy["tags"] = ["自訂食譜"] + [str(t).strip() for t in tags if str(t).strip()]
+
+        normalized = self._normalize_recipe(recipe_copy)
+        normalized["is_custom"] = True
+        recipe_key = self._recipe_key(normalized)
+        now_iso = datetime.now().isoformat()
+        final_source = (source_label or "自訂食譜").strip()
+
+        with get_db() as conn:
+            existing = conn.execute(
+                "SELECT id FROM favorite_recipes WHERE recipe_key = ?",
+                (recipe_key,),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE favorite_recipes
+                    SET title = ?, category = ?, recipe_json = ?, source_label = ?, saved_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        normalized["title"],
+                        normalized.get("category", "自訂家常菜"),
+                        json.dumps(normalized, ensure_ascii=False),
+                        final_source,
+                        now_iso,
+                        existing["id"],
+                    ),
+                )
+                return {
+                    "ok": True,
+                    "updated": True,
+                    "fav_id": existing["id"],
+                    "recipe_key": recipe_key,
+                    "title": normalized["title"],
+                    "recipe": normalized,
+                    "saved_at": now_iso,
+                }
+
+            cur = conn.execute(
+                """
+                INSERT INTO favorite_recipes (recipe_key, title, category, recipe_json, source_label, saved_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    recipe_key,
+                    normalized["title"],
+                    normalized.get("category", "自訂家常菜"),
+                    json.dumps(normalized, ensure_ascii=False),
+                    final_source,
+                    now_iso,
+                ),
+            )
+            return {
+                "ok": True,
+                "updated": False,
+                "fav_id": cur.lastrowid,
+                "recipe_key": recipe_key,
+                "title": normalized["title"],
+                "recipe": normalized,
+                "saved_at": now_iso,
+            }
 
     # ==========================================================
     # 功能 2：輸入食材產出食譜（支援 LLM AI + 本地智慧匹配與合成）

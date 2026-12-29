@@ -115,6 +115,7 @@ async function fetchInitialContext() {
 
 async function refreshAllContextAndWidgets() {
   await fetchInitialContext();
+  overviewHub?.refreshNews({ silent: true });
   await widgetRegistry.mountAll(globalContext);
   overviewHub?.render();
 }
@@ -527,7 +528,38 @@ function initPluginModal() {
 
 function initGlobalKeyboardShortcuts() {
   document.addEventListener("keydown", (e) => {
+    const activeEl = document.activeElement;
+    const isTyping =
+      activeEl &&
+      (activeEl.tagName === "INPUT" ||
+        activeEl.tagName === "TEXTAREA" ||
+        activeEl.tagName === "SELECT" ||
+        activeEl.isContentEditable);
+
+    if (e.key === "/" && !isTyping && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const visibleSearchInputs = Array.from(
+        document.querySelectorAll("[data-module-search-input]")
+      ).filter((el) => el.offsetParent !== null);
+      if (visibleSearchInputs.length > 0) {
+        e.preventDefault();
+        const target = visibleSearchInputs[0];
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.focus();
+        if (typeof target.select === "function") target.select();
+      }
+      return;
+    }
+
     if (e.key === "Escape") {
+      if (activeEl && activeEl.hasAttribute("data-module-search-input")) {
+        if (activeEl.value) {
+          activeEl.value = "";
+          activeEl.dispatchEvent(new Event("input", { bubbles: true }));
+        } else {
+          activeEl.blur();
+        }
+        return;
+      }
       ["recipe-modal", "meal-set-modal", "settings-modal", "plugin-modal", "mobile-more-sheet"].forEach((id) => {
         document.getElementById(id)?.classList.add("hidden");
       });
@@ -561,6 +593,8 @@ async function bootstrap() {
 
   await fetchInitialContext();
   overviewHub.render();
+  // 每次開啟或重新整理頁面皆即時抓取最新 10 則 AI 與國內外焦點消息（非阻塞並發執行）
+  overviewHub.refreshNews({ silent: true });
   await widgetRegistry.mountAll(globalContext);
   refreshIcons();
 }

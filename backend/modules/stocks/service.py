@@ -9,6 +9,7 @@ Module 6: 穩健價值股息每日精選（Daily Value & Dividend Top 5）服務
    - 15~30 秒記憶體快取防限流；僅於開盤時段（週一~五 09:00–13:35 Asia/Taipei）抓證交所 MIS，休市直接回傳最新收盤價
 5. 首頁瘦身懶載入：/api/top5 僅回傳卡片摘要；/api/stock/{code}/details 按需載入 5 維度細項、PE/DDM 雙估值、5 年走勢與風險標籤
 """
+import concurrent.futures
 import json
 import queue
 import threading
@@ -20,6 +21,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from backend.core.cache import get_taipei_now, is_twse_market_open, memory_cache
 from backend.core.database import get_db
 from backend.core.module_registry import BaseModule
+from backend.modules.stocks.ptt_crawler import PTT_TOP_N, crawl_ptt_stock_top5
 from backend.modules.stocks.screener import (
     MIN_OUTLOOK_SCORE_5,
     TOP_N_STOCKS,
@@ -34,10 +36,13 @@ from backend.modules.stocks.screener import (
 
 TOP5_CACHE_KEY = "stocks_top10_summary_v4"
 FAVORITES_CACHE_KEY = "stocks_favorites_v1"
+PTT_TOP5_CACHE_KEY = "stocks_ptt_top5_v1"
 DETAILS_CACHE_PREFIX = "stocks_detail_v3_"
 MIS_PROXY_CACHE_PREFIX = "stocks_mis_proxy_"
 RECOMPUTE_JOB_KEY = "stocks_top10_recompute_v4"
+PTT_REFRESH_JOB_KEY = "stocks_ptt_top5_refresh_v1"
 TOP5_TTL_SECONDS = 0  # 當日快取常駐 RAM，於每日 00:00、14:00 排程或手動重算時更新（盤中背景持續同步即時價）
+PTT_TOP5_TTL_SECONDS = 1800  # PTT 股版熱門標的快取 30 分鐘（支援手動即時重爬）
 DETAILS_TTL_SECONDS = 12 * 3600
 MIS_CACHE_TTL_SECONDS = 25  # 盤中 25 秒記憶體快取（防限流）
 MIS_AFTER_HOURS_TTL_SECONDS = 300  # 盤後 5 分鐘快取（確保隨時取得當日 13:30 實際收盤價）
@@ -366,6 +371,7 @@ class StocksDividendModule(BaseModule):
 
     def __init__(self):
         self._auto_recompute_lock = threading.RLock()
+        self._ptt_build_lock = threading.Lock()
         self._last_auto_recompute_ts: float = 0.0
         self.quote_broker = StockQuoteBroker(
             get_top5_items_fn=self._get_current_top5_items_fast,
@@ -384,12 +390,19 @@ class StocksDividendModule(BaseModule):
             return started
 
     def _get_current_top5_items_fast(self) -> List[Dict[str, Any]]:
-        """合併 Top 5 與「我的最愛」自選股供盤中單一共享 SSE 抓價器同步追蹤。"""
+        """合併 Top 10、PTT 股版熱選 Top 5 與「我的最愛」自選股供盤中單一共享 SSE 抓價器同步追蹤。"""
         merged: Dict[str, Dict[str, Any]] = {}
         val, _, _ = memory_cache.get(TOP5_CACHE_KEY)
         if val and isinstance(val.get("items"), list):
             for it in val["items"]:
                 merged[it["code"]] = it
+
+        ptt_val, _, _ = memory_cache.get(PTT_TOP5_CACHE_KEY)
+        if ptt_val and isinstance(ptt_val.get("items"), list):
+            for it in ptt_val["items"]:
+                code = it.get("code")
+                if code and code not in merged:
+                    merged[code] = it
 
         favs = self._get_favorites_ram_or_db()
         for fav in favs:
@@ -417,6 +430,31 @@ class StocksDividendModule(BaseModule):
                     changed = True
             if changed:
                 memory_cache.set(TOP5_CACHE_KEY, val, ttl_seconds=TOP5_TTL_SECONDS, persist_disk=False, updated_at=ts)
+
+        ptt_val, _, ptt_ts = memory_cache.get(PTT_TOP5_CACHE_KEY)
+        if ptt_val and isinstance(ptt_val.get("items"), list):
+            ptt_changed = False
+            for item in ptt_val["items"]:
+                q = updated_quotes.get(item.get("code"))
+                if q:
+                    item["price"] = q["price"]
+                    item["prev_close"] = q["prev_close"]
+                    item["change"] = q["change"]
+                    item["change_pct"] = q["change_pct"]
+                    item["live_yield_pct"] = q["live_yield_pct"]
+                    item["margin_of_safety_pct"] = q["margin_of_safety_pct"]
+                    item["signal"] = q["signal"]
+                    item["rating_label"] = q["rating_label"]
+                    item["quote_time"] = q["quote_time"]
+                    ptt_changed = True
+            if ptt_changed:
+                memory_cache.set(
+                    PTT_TOP5_CACHE_KEY,
+                    ptt_val,
+                    ttl_seconds=PTT_TOP5_TTL_SECONDS,
+                    persist_disk=False,
+                    updated_at=ptt_ts,
+                )
 
         favs, _, fav_ts = memory_cache.get(FAVORITES_CACHE_KEY)
         if isinstance(favs, list):
@@ -978,6 +1016,212 @@ class StocksDividendModule(BaseModule):
         }
 
     # ------------------------------------------------------------------
+    # PTT 股版爬蟲：近期 5 檔網友熱選標的（全數套用現行 100 分與雙估值估算模型，極速無阻塞）
+    # ------------------------------------------------------------------
+    def _enrich_ptt_5y_background(self, codes: List[str]) -> None:
+        """背景補齊尚未快取 5 年財報之 PTT 標的（避免阻塞首屏 API 回應）。"""
+        upgraded: Dict[str, Dict[str, Any]] = {}
+        for code in codes:
+            try:
+                analyzed = analyze_single_stock(code, allow_live_network=True)
+                if analyzed and analyzed.get("summary"):
+                    upgraded[code] = analyzed
+                    memory_cache.set(
+                        f"{DETAILS_CACHE_PREFIX}{code}",
+                        analyzed["details"],
+                        ttl_seconds=DETAILS_TTL_SECONDS,
+                        persist_disk=False,
+                    )
+            except Exception:
+                continue
+
+        if not upgraded:
+            return
+
+        cached, _, ts = memory_cache.get(PTT_TOP5_CACHE_KEY)
+        if not cached or not isinstance(cached.get("items"), list):
+            return
+
+        fav_codes = {f["code"] for f in self._get_favorites_ram_or_db()}
+        new_items = []
+        for item in cached["items"]:
+            code = item.get("code")
+            if code in upgraded:
+                ana = upgraded[code]
+                merged = dict(ana["summary"])
+                merged["ptt_rank"] = item.get("ptt_rank")
+                merged["ptt_meta"] = item.get("ptt_meta")
+                merged["is_favorite"] = code in fav_codes
+                merged["hard_gates_passed"] = bool(ana.get("hard_gates_passed"))
+                merged["hard_gates_failed"] = list(ana.get("hard_gates_failed") or [])
+                merged["has_full_5y_data"] = bool(ana.get("has_full_5y_data"))
+                new_items.append(merged)
+            else:
+                new_items.append(item)
+
+        updated_payload = dict(cached)
+        updated_payload["items"] = new_items
+        memory_cache.set(
+            PTT_TOP5_CACHE_KEY,
+            updated_payload,
+            ttl_seconds=PTT_TOP5_TTL_SECONDS,
+            persist_disk=True,
+            updated_at=ts,
+        )
+        self.quote_broker.sync_from_top5(new_items)
+
+    def _build_ptt_top5_payload(self, force_crawl: bool = True) -> Dict[str, Any]:
+        with self._ptt_build_lock:
+            if not force_crawl:
+                existing, is_fresh, _ = memory_cache.get(PTT_TOP5_CACHE_KEY)
+                if existing is not None and is_fresh:
+                    return existing
+
+            crawl_res = crawl_ptt_stock_top5(max_pages=5, top_n=PTT_TOP_N)
+            picks = crawl_res.get("picks") or []
+            fav_codes = {f["code"] for f in self._get_favorites_ram_or_db()}
+            top5_val, _ = self.get_top5_summary()
+            top5_by_code = {x["code"]: x for x in (top5_val.get("items") or []) if x.get("code")}
+
+            pick_codes = [p["code"] for p in picks if p.get("code")]
+            # 單次批次向證交所 MIS 抓取全部 5 檔最新成交／收盤價（僅 1 次 HTTP 請求，< 0.5 秒）
+            mis_map = fetch_twse_mis_quotes_batch(pick_codes, timeout=3.0) if pick_codes else {}
+
+            evaluated_items: List[Dict[str, Any]] = []
+            codes_needing_bg_5y: List[str] = []
+
+            for pick in picks:
+                code = pick["code"]
+                top_match = top5_by_code.get(code)
+                if top_match:
+                    summary = dict(top_match)
+                    has_5y = True
+                    gates_passed = True
+                    gates_failed: List[str] = []
+                else:
+                    # 先以本地目錄 + SQLite 5 年財報季快取 / 基準池毫秒級完成估值，不在此處同步等待 FinMind 6 次連線！
+                    analyzed = analyze_single_stock(code, allow_live_network=False)
+                    if not analyzed or not analyzed.get("summary"):
+                        continue
+                    summary = dict(analyzed["summary"])
+                    details = dict(analyzed["details"])
+                    has_5y = bool(analyzed.get("has_full_5y_data"))
+                    gates_passed = bool(analyzed.get("hard_gates_passed"))
+                    gates_failed = list(analyzed.get("hard_gates_failed") or [])
+                    memory_cache.set(
+                        f"{DETAILS_CACHE_PREFIX}{code}",
+                        details,
+                        ttl_seconds=DETAILS_TTL_SECONDS,
+                        persist_disk=False,
+                    )
+                    if not has_5y and not code.startswith("00"):
+                        codes_needing_bg_5y.append(code)
+
+                # 套用剛剛批次取得的證交所 MIS 即時價／當日收盤價重算即時殖利率與安全邊際
+                mis_q = mis_map.get(code)
+                if mis_q and safe_float(mis_q.get("price"), 0.0) > 0:
+                    live_m = recompute_live_metrics_for_price(
+                        price=mis_q["price"],
+                        prev_close=mis_q["prev_close"] or summary["prev_close"],
+                        est_dividend=summary["est_dividend"],
+                        fair_price_conservative=summary["fair_price_conservative"],
+                        total_score=summary["total_score"],
+                    )
+                    summary.update(live_m)
+                    summary["quote_time"] = mis_q["quote_time"]
+
+                summary["ptt_rank"] = pick["ptt_rank"]
+                summary["is_favorite"] = code in fav_codes
+                summary["hard_gates_passed"] = gates_passed
+                summary["hard_gates_failed"] = gates_failed
+                summary["has_full_5y_data"] = has_5y
+                summary["ptt_meta"] = {
+                    "ptt_rank": pick["ptt_rank"],
+                    "mention_count": pick["mention_count"],
+                    "target_post_count": pick["target_post_count"],
+                    "push_score": pick["push_score"],
+                    "heat_score": pick["heat_score"],
+                    "sentiment": pick["sentiment"],
+                    "sentiment_key": pick["sentiment_key"],
+                    "posts": pick.get("posts") or [],
+                }
+                evaluated_items.append(summary)
+
+            evaluated_items.sort(key=lambda x: int(x.get("ptt_rank") or 99))
+            for idx, item in enumerate(evaluated_items, start=1):
+                item["ptt_rank"] = idx
+                if isinstance(item.get("ptt_meta"), dict):
+                    item["ptt_meta"]["ptt_rank"] = idx
+
+            payload = {
+                "ok": True,
+                "is_live_ptt": bool(crawl_res.get("is_live_ptt")),
+                "source": crawl_res.get("source") or "PTT 股版即時爬蟲",
+                "updated_at": crawl_res.get("updated_at") or get_taipei_now().isoformat(),
+                "updated_at_display": crawl_res.get("updated_at_display") or get_taipei_now().strftime("%Y-%m-%d %H:%M"),
+                "scanned_pages": int(crawl_res.get("scanned_pages") or 0),
+                "scanned_posts": int(crawl_res.get("scanned_posts") or 0),
+                "target_posts_found": int(crawl_res.get("target_posts_found") or 0),
+                "estimation_note": "全數套用現行 5 項硬性門檻、100 分 5 維度評分與 PE/DDM 保守雙估值模型",
+                "items": evaluated_items,
+            }
+
+            memory_cache.set(PTT_TOP5_CACHE_KEY, payload, ttl_seconds=PTT_TOP5_TTL_SECONDS, persist_disk=True)
+            if evaluated_items:
+                self.quote_broker.sync_from_top5(evaluated_items)
+
+            if codes_needing_bg_5y:
+                memory_cache.trigger_background(
+                    "stocks_ptt_finmind_bg_enrich",
+                    lambda: self._enrich_ptt_5y_background(codes_needing_bg_5y),
+                )
+
+            return payload
+
+    def trigger_ptt_refresh_async(self) -> bool:
+        return memory_cache.trigger_background(
+            PTT_REFRESH_JOB_KEY,
+            lambda: self._build_ptt_top5_payload(force_crawl=True),
+        )
+
+    def get_ptt_top5(self, force_refresh: bool = False) -> Tuple[Dict[str, Any], str]:
+        fav_codes = {f["code"] for f in self._get_favorites_ram_or_db()}
+
+        if not force_refresh:
+            cached, is_fresh, _ = memory_cache.get(PTT_TOP5_CACHE_KEY)
+            if cached is not None:
+                if not is_fresh:
+                    self.trigger_ptt_refresh_async()
+                out = dict(cached)
+                for it in out.get("items") or []:
+                    it["is_favorite"] = it.get("code") in fav_codes
+                out["is_updating"] = memory_cache.is_job_running(PTT_REFRESH_JOB_KEY)
+                out["cache_layer"] = "ram"
+                return out, ("HIT-RAM" if is_fresh else "STALE-RAM")
+
+            disk_val, disk_fresh, _ = memory_cache.load_disk(
+                PTT_TOP5_CACHE_KEY, ttl_seconds=PTT_TOP5_TTL_SECONDS
+            )
+            if disk_val is not None:
+                if not disk_fresh:
+                    self.trigger_ptt_refresh_async()
+                self.quote_broker.sync_from_top5(disk_val.get("items") or [])
+                out = dict(disk_val)
+                for it in out.get("items") or []:
+                    it["is_favorite"] = it.get("code") in fav_codes
+                out["is_updating"] = memory_cache.is_job_running(PTT_REFRESH_JOB_KEY)
+                out["cache_layer"] = "disk_json"
+                return out, "DISK-BACKUP"
+
+        fresh = self._build_ptt_top5_payload(force_crawl=force_refresh)
+        out = dict(fresh)
+        for it in out.get("items") or []:
+            it["is_favorite"] = it.get("code") in fav_codes
+        out["is_updating"] = False
+        out["cache_layer"] = "live_crawl"
+        return out, "LIVE-CRAWL"
+
+    # ------------------------------------------------------------------
     # 啟動預熱 & 背景持續更新（開盤自動背景抓價 + 每日 00:00 與 14:00 靜默排程）
     # ------------------------------------------------------------------
     def _sync_mis_quotes_background(self, force: bool = False) -> None:
@@ -1011,6 +1255,9 @@ class StocksDividendModule(BaseModule):
 
         # 若啟動時正值盤中，立即啟用背景抓價器（不需等待瀏覽器連線）
         self.quote_broker.ensure_poller_if_needed()
+
+        # 背景預熱 PTT 股版近期 5 檔網友熱選標的（不阻塞啟動）
+        self.trigger_ptt_refresh_async()
 
     def on_cron_tick(self, now_dt: datetime) -> None:
         now_tp = get_taipei_now()

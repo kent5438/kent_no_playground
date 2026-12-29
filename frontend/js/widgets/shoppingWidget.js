@@ -14,10 +14,12 @@ let shoppingData = null;
 let activeView = "urgency"; // 'urgency' | 'location' | 'history'
 let selectedCategoryFilter = "ALL";
 let selectedLocationFilter = "ALL";
+let pendingSearchQuery = "";
 let historySearchQuery = "";
 let showLocationManager = false;
 let showRecipeImporter = false;
 let cachedTodayRecipes = [];
+let cachedFavoriteRecipes = [];
 let editingMapsItemId = null;
 
 // 前端即時預覽用分類規則（與後端規則庫同步）
@@ -145,8 +147,13 @@ export const ShoppingWidget = {
       const res = await fetch("/api/modules/recipes");
       const data = await res.json();
       cachedTodayRecipes = data?.latest?.recipes || [];
+      cachedFavoriteRecipes = (data?.favorites || []).map((f) => ({
+        ...(f.recipe || {}),
+        _sourceLabel: f.source_label || "我的最愛",
+      }));
     } catch {
       cachedTodayRecipes = [];
+      cachedFavoriteRecipes = [];
     }
   },
 
@@ -362,8 +369,11 @@ export const ShoppingWidget = {
             }
           </div>
 
+          <!-- 統一醒目搜尋區（待買清單與購買歷史共用同一視覺位置，清楚直覺好找） -->
+          ${this.renderShoppingSearchDock(shoppingData)}
+
           <!-- 主內容區 -->
-          <div>
+          <div id="shopping-main-list-wrap">
             ${
               activeView === "urgency"
                 ? this.renderUrgencyView(shoppingData.items || [], categories)
@@ -386,47 +396,64 @@ export const ShoppingWidget = {
   },
 
   renderRecipeImporterPanel() {
-    const recipesHtml = cachedTodayRecipes.length
-      ? cachedTodayRecipes
-          .map(
-            (r) => `
-          <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 flex items-center justify-between gap-3">
-            <div class="min-w-0">
-              <div class="text-xs font-bold truncate">${escapeHtml(r.title)}</div>
-              <div class="text-[11px] text-zinc-500 truncate mt-0.5">
-                ${escapeHtml((r.ingredients || []).map((i) => i.name.replace(/[\(（].*[\)）]/g, "")).join("、"))}
-              </div>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                class="ui-btn-primary !h-7 !px-2.5 !text-[11px]"
-                data-import-recipe='${encodeURIComponent(JSON.stringify(r))}'
-                data-include-seasonings="false"
-              >
-                匯入 (${(r.ingredients || []).length})
-              </button>
-              <button
-                type="button"
-                class="ui-btn-secondary !h-7 !px-2 !text-[11px]"
-                data-import-recipe='${encodeURIComponent(JSON.stringify(r))}'
-                data-include-seasonings="true"
-              >
-                +調味
-              </button>
-            </div>
+    const renderRecipeRow = (r, badgeText = "") => `
+      <div class="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5">
+            ${badgeText ? `<span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-orange-100 dark:bg-orange-950 text-orange-700 dark:text-orange-300 shrink-0">${escapeHtml(badgeText)}</span>` : ""}
+            <div class="text-xs font-bold truncate">${escapeHtml(r.title)}</div>
           </div>
-        `
-          )
-          .join("")
+          <div class="text-[11px] text-zinc-500 truncate mt-0.5">
+            ${escapeHtml((r.ingredients || []).map((i) => i.name.replace(/[\(（].*[\)）]/g, "")).join("、"))}
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            class="ui-btn-primary !h-7 !px-2.5 !text-[11px]"
+            data-import-recipe='${encodeURIComponent(JSON.stringify(r))}'
+            data-include-seasonings="false"
+          >
+            匯入 (${(r.ingredients || []).length})
+          </button>
+          <button
+            type="button"
+            class="ui-btn-secondary !h-7 !px-2 !text-[11px]"
+            data-import-recipe='${encodeURIComponent(JSON.stringify(r))}'
+            data-include-seasonings="true"
+          >
+            +調味
+          </button>
+        </div>
+      </div>
+    `;
+
+    const favSectionHtml = cachedFavoriteRecipes.length
+      ? `
+        <div class="space-y-2">
+          <div class="text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1">
+            <i data-lucide="heart" class="w-3 h-3 fill-current"></i>
+            <span>我的最愛與自訂食譜 (${cachedFavoriteRecipes.length})</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            ${cachedFavoriteRecipes
+              .map((r) => renderRecipeRow(r, r.is_custom || String(r._sourceLabel || "").includes("自訂") ? "自訂" : "最愛"))
+              .join("")}
+          </div>
+        </div>
+      `
+      : "";
+
+    const recipesHtml = cachedTodayRecipes.length
+      ? cachedTodayRecipes.map((r) => renderRecipeRow(r)).join("")
       : `<p class="text-xs text-zinc-500">正在載入今日自煮食譜...</p>`;
 
     return `
-      <div class="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-4 space-y-3">
+      <div class="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-4 space-y-3.5">
         <div class="flex items-center justify-between gap-3 flex-wrap">
           <div class="text-xs font-bold flex items-center gap-1.5">
             <i data-lucide="chef-hat" class="w-4 h-4 text-orange-500"></i>
-            <span>從今日推薦食譜一鍵匯入食材</span>
+            <span>從自訂／收藏與今日推薦食譜一鍵匯入食材</span>
           </div>
           <div class="flex items-center gap-2 flex-wrap">
             <input type="text" id="recipe-import-target-loc" class="ui-input !w-36 !h-8 !text-xs" list="shopping-locations-datalist" value="" placeholder="採買地點（選填）" />
@@ -436,8 +463,91 @@ export const ShoppingWidget = {
             </button>
           </div>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          ${recipesHtml}
+        ${favSectionHtml}
+        <div class="space-y-2">
+          <div class="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">今日推薦食譜</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            ${recipesHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  },
+
+  matchesPendingSearch(item) {
+    const q = String(pendingSearchQuery || "").trim().toLowerCase();
+    if (!q) return true;
+    const hay = [
+      item.name,
+      item.quantity_note,
+      item.category,
+      item.location,
+      item.location_display,
+      item.source_recipe,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  },
+
+  renderShoppingSearchDock(data) {
+    const isHist = activeView === "history";
+    const currentVal = isHist ? historySearchQuery : pendingSearchQuery;
+    const totalCount = isHist ? (data.history || []).length : (data.items || []).length;
+    const filteredCount = isHist
+      ? totalCount
+      : (data.items || []).filter((it) => this.matchesPendingSearch(it)).length;
+
+    const countText = isHist
+      ? `顯示 ${totalCount} 筆歷史紀錄`
+      : currentVal.trim()
+      ? `找到 ${filteredCount} / ${totalCount} 項待買`
+      : `共 ${totalCount} 項待買`;
+
+    return `
+      <div class="ui-search-dock space-y-2.5" data-search-theme="sky">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="ui-search-dock-pill">
+              <i data-lucide="search" class="w-3.5 h-3.5"></i>
+              <span>${isHist ? "搜尋購買歷史紀錄" : "快速搜尋待買品項"}</span>
+            </span>
+            <span class="text-xs text-zinc-500 dark:text-zinc-400">${
+              isHist ? "依品名、分類或賣場地點即時篩選" : "依品名、規格、地點或來源食譜即時篩選"
+            }</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="shopping-search-count" class="text-xs font-bold text-sky-700 dark:text-sky-300 tabular-nums">${escapeHtml(countText)}</span>
+            <kbd class="ui-search-kbd" title="按 / 快速聚焦搜尋欄">/</kbd>
+          </div>
+        </div>
+
+        <div class="ui-search-shell">
+          <span class="ui-search-icon-badge">
+            <i data-lucide="search" class="w-4 h-4"></i>
+          </span>
+          <input
+            type="search"
+            id="${isHist ? "shopping-history-search" : "shopping-pending-search"}"
+            data-module-search-input
+            class="ui-search-input"
+            value="${escapeHtml(currentVal)}"
+            placeholder="${
+              isHist
+                ? "搜尋歷史品項、分類或地點，例如：鮮奶、好市多、日用清潔..."
+                : "搜尋待買品項、地點或食譜，例如：松阪豬、好市多、充電線..."
+            }"
+            autocomplete="off"
+          />
+          <button
+            type="button"
+            id="${isHist ? "btn-clear-history-search" : "btn-clear-pending-search"}"
+            class="ui-search-clear-btn ${currentVal ? "" : "hidden"}"
+            aria-label="清除搜尋"
+          >
+            <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            <span>清除</span>
+          </button>
         </div>
       </div>
     `;
@@ -572,17 +682,18 @@ export const ShoppingWidget = {
   },
 
   renderUrgencyView(items, categories) {
-    const filtered =
+    const byCat =
       selectedCategoryFilter === "ALL"
         ? items
         : items.filter((it) => it.category === selectedCategoryFilter);
+    const filtered = byCat.filter((it) => this.matchesPendingSearch(it));
 
     if (!filtered.length) {
       return `
         <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-8 text-center space-y-1.5">
-          <i data-lucide="check-circle-2" class="w-6 h-6 mx-auto text-emerald-500"></i>
-          <div class="text-sm font-semibold">目前沒有待買項目</div>
-          <p class="text-xs text-zinc-500">於上方輸入任何生活採買品項，或從自煮食譜一鍵匯入食材。</p>
+          <i data-lucide="${pendingSearchQuery ? "search-x" : "check-circle-2"}" class="w-6 h-6 mx-auto ${pendingSearchQuery ? "text-zinc-400" : "text-emerald-500"}"></i>
+          <div class="text-sm font-semibold">${pendingSearchQuery ? `找不到符合「${escapeHtml(pendingSearchQuery)}」的待買項目` : "目前沒有待買項目"}</div>
+          <p class="text-xs text-zinc-500">${pendingSearchQuery ? "可嘗試不同關鍵字或點擊搜尋欄右側「清除」按鈕。" : "於上方輸入任何生活採買品項，或從自煮食譜一鍵匯入食材。"}</p>
         </div>
       `;
     }
@@ -635,15 +746,26 @@ export const ShoppingWidget = {
   },
 
   renderLocationGroupedView(locationGroups, categories) {
-    const filteredGroups =
+    const byLoc =
       selectedLocationFilter === "ALL"
         ? locationGroups
         : locationGroups.filter((g) => g.location === selectedLocationFilter);
+    const filteredGroups = byLoc
+      .map((g) => {
+        const matchedItems = (g.items || []).filter((it) => this.matchesPendingSearch(it));
+        return {
+          ...g,
+          items: matchedItems,
+          total_count: matchedItems.length,
+          urgent_count: matchedItems.filter((x) => x.urgency === "urgent").length,
+        };
+      })
+      .filter((g) => g.items.length > 0);
 
     if (!filteredGroups.length) {
       return `
         <div class="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-8 text-center">
-          <div class="text-sm font-semibold">尚無地點分組資料</div>
+          <div class="text-sm font-semibold">${pendingSearchQuery ? `找不到符合「${escapeHtml(pendingSearchQuery)}」的地點或品項` : "尚無地點分組資料"}</div>
         </div>
       `;
     }
@@ -933,26 +1055,7 @@ export const ShoppingWidget = {
       `;
 
     return `
-      <div class="space-y-3">
-        <div class="flex items-center justify-between gap-3 flex-wrap">
-          <div class="flex items-center gap-2 flex-1 max-w-md">
-            <input
-              type="search"
-              id="shopping-history-search"
-              class="ui-input !h-9 !text-xs"
-              value="${escapeHtml(historySearchQuery)}"
-              placeholder="搜尋歷史品項、分類或地點..."
-            />
-            ${
-              historySearchQuery
-                ? `<button type="button" class="ui-btn-secondary !h-9 !text-xs" id="btn-clear-history-search">清除</button>`
-                : ""
-            }
-          </div>
-          <span class="text-xs text-zinc-500">共 ${historyItems.length} 筆紀錄</span>
-        </div>
-        <div class="space-y-2">${rowsHtml}</div>
-      </div>
+      <div class="space-y-2">${rowsHtml}</div>
     `;
   },
 
@@ -1168,7 +1271,26 @@ export const ShoppingWidget = {
       });
     });
 
-    // 9. 歷史紀錄搜尋
+    // 9. 待買清單即時搜尋 & 歷史紀錄搜尋（統一 Search Dock）
+    const pendingSearchInput = currentContainer.querySelector("#shopping-pending-search");
+    const clearPendingBtn = currentContainer.querySelector("#btn-clear-pending-search");
+    if (pendingSearchInput) {
+      pendingSearchInput.addEventListener("input", () => {
+        pendingSearchQuery = pendingSearchInput.value;
+        this.render();
+        const nextInp = currentContainer.querySelector("#shopping-pending-search");
+        if (nextInp) {
+          nextInp.focus();
+          nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length);
+        }
+      });
+    }
+    clearPendingBtn?.addEventListener("click", () => {
+      pendingSearchQuery = "";
+      this.render();
+      currentContainer.querySelector("#shopping-pending-search")?.focus();
+    });
+
     const histSearchInput = currentContainer.querySelector("#shopping-history-search");
     if (histSearchInput) {
       let debounceTimer = null;
@@ -1188,6 +1310,7 @@ export const ShoppingWidget = {
     currentContainer.querySelector("#btn-clear-history-search")?.addEventListener("click", async () => {
       historySearchQuery = "";
       await this.loadData();
+      currentContainer.querySelector("#shopping-history-search")?.focus();
     });
 
     // 10. 歷史再次購買 / 修改金額 / 刪除

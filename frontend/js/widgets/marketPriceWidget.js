@@ -1340,10 +1340,62 @@ export const MarketPriceWidget = {
       : loadError
       ? errorHtml
       : `
-        <div class="space-y-7">
+        <div class="space-y-6">
           ${warningBannerHtml}
 
-          <!-- 區塊 A：當季前五名推薦蔬果 (Top 5 Seasonal Picks) -->
+          <!-- 區塊 A（黃金首屏置頂）：即時蔬果查價搜尋與「攤商開價快算器」 -->
+          <section id="market-section-search" aria-label="即時蔬果搜尋與攤商開價快算器" class="space-y-4">
+            <div class="ui-search-dock space-y-3" data-search-theme="emerald">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="ui-search-dock-pill">
+                    <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                    <span>菜攤現場查價與比價搜尋</span>
+                  </span>
+                  <span class="text-xs text-zinc-500 dark:text-zinc-400">俗名自動轉換 · 輸入攤商開價秒判便宜或買貴</span>
+                </div>
+                <kbd class="ui-search-kbd" title="按 / 快速聚焦搜尋欄">/</kbd>
+              </div>
+
+              <!-- 醒目統一 Search Shell（text-base 防止手機自動縮放） -->
+              <div class="ui-search-shell">
+                <span class="ui-search-icon-badge">
+                  <i data-lucide="search" class="w-4 h-4"></i>
+                </span>
+                <input
+                  id="market-crop-search-input"
+                  data-module-search-input
+                  type="search"
+                  autocomplete="off"
+                  value="${escapeHtml(searchQuery)}"
+                  placeholder="輸入菜名或俗名立即查價，如：高麗菜、大陸妹、地瓜葉、芭樂..."
+                  class="ui-search-input"
+                />
+                <button
+                  type="button"
+                  id="btn-market-search-clear"
+                  aria-label="清除搜尋"
+                  class="ui-search-clear-btn ${searchQuery ? "" : "hidden"}"
+                >
+                  <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                  <span>清除</span>
+                </button>
+              </div>
+
+              <!-- 常用蔬菜快選標籤 Chips（手機橫向順滑捲動 + 桌機自動換行） -->
+              <div class="flex items-center gap-2 overflow-x-auto sm:flex-wrap pb-0.5 market-chips-scroll" aria-label="常用蔬果快選">
+                <span class="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0">熱門快搜：</span>
+                ${chipsHtml}
+              </div>
+            </div>
+
+            <!-- 搜尋結果與開價快算器卡片區 -->
+            <div id="market-search-results-wrap"></div>
+          </section>
+
+          <hr class="border-zinc-200/80 dark:border-zinc-800" />
+
+          <!-- 區塊 B：當季前五名推薦蔬果 (Top 5 Seasonal Picks) -->
           <section aria-label="當季前五名推薦蔬果" class="space-y-3.5">
             <div class="flex items-end justify-between gap-2 flex-wrap">
               <div>
@@ -1371,50 +1423,6 @@ export const MarketPriceWidget = {
                 `<div class="col-span-full text-sm text-zinc-500 py-4 text-center">此市場當日無符合條件之當季蔬果資料</div>`
               }
             </div>
-          </section>
-
-          <hr class="border-zinc-200/80 dark:border-zinc-800" />
-
-          <!-- 區塊 B：即時蔬果搜尋與「攤商開價快算器」 -->
-          <section id="market-section-search" aria-label="即時蔬果搜尋與攤商開價快算器" class="space-y-4">
-            <div>
-              <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300 text-[11px] font-bold">
-                <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                <span>俗名自動轉換 · 攤商開價快算器</span>
-              </div>
-              <h3 class="text-base sm:text-lg font-extrabold tracking-tight text-zinc-900 dark:text-zinc-50 mt-1">
-                菜攤現場查價與比價
-              </h3>
-            </div>
-
-            <!-- 超大單手搜尋輸入框（text-base 防止手機自動縮放） -->
-            <div class="relative">
-              <i data-lucide="search" class="w-5 h-5 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-              <input
-                id="market-crop-search-input"
-                type="search"
-                autocomplete="off"
-                value="${escapeHtml(searchQuery)}"
-                placeholder="輸入俗名或菜名，如：高麗菜、大陸妹、地瓜葉、芭樂..."
-                class="w-full h-12 pl-11 pr-12 rounded-2xl border-2 border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50 text-base font-medium focus:border-emerald-600 dark:focus:border-emerald-400 focus:outline-none transition-colors shadow-sm"
-              />
-              <button
-                type="button"
-                id="btn-market-search-clear"
-                aria-label="清除搜尋"
-                class="${searchQuery ? "" : "hidden"} absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center"
-              >
-                <i data-lucide="x" class="w-4 h-4"></i>
-              </button>
-            </div>
-
-            <!-- 常用蔬菜快選標籤 Chips（手機橫向順滑捲動 + 桌機自動換行） -->
-            <div class="flex items-center gap-2 overflow-x-auto sm:flex-wrap pb-1 market-chips-scroll" aria-label="常用蔬果快選">
-              ${chipsHtml}
-            </div>
-
-            <!-- 搜尋結果與開價快算器卡片區 -->
-            <div id="market-search-results-wrap"></div>
           </section>
         </div>
       `;

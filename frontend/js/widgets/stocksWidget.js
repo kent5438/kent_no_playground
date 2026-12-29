@@ -21,7 +21,11 @@ const DEFAULT_VISIBLE_COUNT = 5;
 
 let currentContainer = null;
 let top5Data = null;
-let activeTab = "top5"; // 'top5' | 'favorites'
+let pttData = null;
+let pttError = null;
+let isLoadingPtt = false;
+let isRefreshingPtt = false;
+let activeTab = "top5"; // 'top5' | 'ptt' | 'favorites'
 let showAllTop10 = false; // 超過 5 檔預設收合，點按鈕可展開第 6~10 檔
 let favoriteItems = [];
 let favoriteCodes = new Set();
@@ -392,8 +396,75 @@ function renderStockDetailsBody(code, explicitDetail = null) {
   `;
 }
 
-/** 渲染共用單檔股票卡片（同時用於 Top 5、我的最愛與自訂查詢體檢結果） */
-function renderStockCardHtml(item, { badgeLabel = "", isAnalyzedPreview = false, explicitDetail = null } = {}) {
+function getPttSentimentClasses(sentimentKey) {
+  if (sentimentKey === "bullish") {
+    return "bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800";
+  }
+  if (sentimentKey === "bearish") {
+    return "bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800";
+  }
+  if (sentimentKey === "mixed") {
+    return "bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800";
+  }
+  return "bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800";
+}
+
+function renderPttMetaStrip(pttMeta) {
+  if (!pttMeta) return "";
+  const posts = Array.isArray(pttMeta.posts) ? pttMeta.posts : [];
+  const postsHtml = posts
+    .slice(0, 3)
+    .map((p) => {
+      const pushStr = String(p.push || "0");
+      const pushCls =
+        pushStr === "爆" || Number(p.push_num) >= 50
+          ? "bg-rose-500 text-white"
+          : Number(p.push_num) >= 10
+          ? "bg-amber-500 text-white"
+          : "bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200";
+      return `
+        <a
+          href="${escapeHtml(p.url || "https://www.ptt.cc/bbs/Stock/index.html")}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="group/ptt flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/85 dark:bg-zinc-900/85 border border-zinc-200/80 dark:border-zinc-800 hover:border-orange-400 dark:hover:border-orange-600 transition-colors text-xs min-w-0"
+        >
+          <div class="flex items-center gap-2 min-w-0 flex-1">
+            <span class="shrink-0 min-w-[24px] px-1 py-0.5 rounded text-[10px] font-extrabold text-center tabular-nums ${pushCls}">${escapeHtml(pushStr)}</span>
+            <span class="truncate text-zinc-700 dark:text-zinc-200 group-hover/ptt:text-orange-600 dark:group-hover/ptt:text-orange-400 font-medium">${escapeHtml(p.title || "")}</span>
+          </div>
+          <span class="shrink-0 text-[10px] text-zinc-400 tabular-nums flex items-center gap-1">
+            <span>${escapeHtml(p.date || "")}</span>
+            <i data-lucide="external-link" class="w-3 h-3"></i>
+          </span>
+        </a>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="mt-3 pt-3 border-t border-dashed border-orange-200/80 dark:border-orange-900/60 space-y-2">
+      <div class="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-100 dark:bg-orange-950/70 text-orange-800 dark:text-orange-300 font-bold">
+            <i data-lucide="flame" class="w-3 h-3"></i>
+            <span>PTT 股版網友熱選</span>
+          </span>
+          <span class="inline-flex items-center px-2 py-0.5 rounded-md border font-bold ${getPttSentimentClasses(pttMeta.sentiment_key)}">
+            ${escapeHtml(pttMeta.sentiment || "熱議討論")}
+          </span>
+        </div>
+        <div class="text-zinc-500 dark:text-zinc-400 tabular-nums">
+          [標的] <strong>${Number(pttMeta.target_post_count || 0)}</strong> 篇 · 近期討論 <strong>${Number(pttMeta.mention_count || 0)}</strong> 篇 · 累計推文 <strong>${Number(pttMeta.push_score || 0)}</strong>
+        </div>
+      </div>
+      ${postsHtml ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-1.5">${postsHtml}</div>` : ""}
+    </div>
+  `;
+}
+
+/** 渲染共用單檔股票卡片（同時用於 Top 10、PTT 股版熱議、我的最愛與自訂查詢體檢結果） */
+function renderStockCardHtml(item, { badgeLabel = "", isAnalyzedPreview = false, explicitDetail = null, showPttMeta = false } = {}) {
   const st = getRatingStyles(item.signal);
   const isFav = favoriteCodes.has(item.code);
   const isOpen = isAnalyzedPreview ? true : expandedCodes.has(item.code);
@@ -492,6 +563,7 @@ function renderStockCardHtml(item, { badgeLabel = "", isAnalyzedPreview = false,
             </div>
           </div>
         </div>
+        ${showPttMeta && item.ptt_meta ? renderPttMetaStrip(item.ptt_meta) : ""}
       </div>
 
       <!-- 懶載入展開明細區 -->
@@ -821,12 +893,156 @@ function renderAnalyzedPanel() {
   refreshIcons();
 }
 
+async function loadPttTop5Data({ forceRefresh = false } = {}) {
+  if (forceRefresh) {
+    isRefreshingPtt = true;
+  } else {
+    isLoadingPtt = true;
+  }
+  pttError = null;
+  if (activeTab === "ptt") {
+    renderMainTabContent();
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const url = forceRefresh
+      ? `/api/stocks/ptt-top5?refresh=true&_ts=${Date.now()}`
+      : `/api/stocks/ptt-top5?_ts=${Date.now()}`;
+    const res = await fetch(url, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      if (res.status === 404) {
+        throw new Error(
+          "後端服務尚未重啟載入新版 PTT 爬蟲 API（HTTP 404）。請於 Docker 主機執行：docker restart kent-no-playground 後重新整理。"
+        );
+      }
+      throw new Error(`後端回應 HTTP ${res.status}`);
+    }
+    pttData = await res.json();
+    pttError = null;
+    const pttCountEl = currentContainer?.querySelector("#stocks-ptt-count");
+    if (pttCountEl) {
+      pttCountEl.textContent = String((pttData.items || []).length || 5);
+    }
+    if (forceRefresh) {
+      showToast(
+        pttData.is_live_ptt
+          ? `🔥 已更新 PTT 股版近期 ${(pttData.items || []).length} 檔熱選標的`
+          : "PTT 暫時無法連線，已套用備援熱門標的估值"
+      );
+    }
+  } catch (err) {
+    pttError =
+      err?.name === "AbortError"
+        ? "爬取 PTT 股版逾時（超過 10 秒），請點擊右上角「重新爬取 PTT」再試一次。"
+        : err?.message || "讀取 PTT 股版標的失敗，請稍後再試。";
+    if (forceRefresh) {
+      showToast(pttError, 4500);
+    }
+  } finally {
+    clearTimeout(timeoutId);
+    isLoadingPtt = false;
+    isRefreshingPtt = false;
+    if (activeTab === "ptt") {
+      renderMainTabContent();
+    }
+  }
+}
+
 function renderMainTabContent() {
   if (!currentContainer || !top5Data) return;
   const listWrap = currentContainer.querySelector("#stocks-tab-content-wrap");
   if (!listWrap) return;
 
-  if (activeTab === "favorites") {
+  if (activeTab === "ptt") {
+    if (isLoadingPtt && !pttData) {
+      listWrap.innerHTML = `
+        <div class="rounded-2xl border border-orange-200/80 dark:border-orange-900/70 bg-orange-50/40 dark:bg-orange-950/20 p-6 flex items-center justify-center gap-2.5 text-xs sm:text-sm text-orange-800 dark:text-orange-300">
+          <i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i>
+          <span>正在爬取 PTT 股版近期熱門 [標的] 並套用 100 分與雙估值模型估算中...</span>
+        </div>
+      `;
+      refreshIcons();
+      return;
+    }
+
+    const pttItems = pttData?.items || [];
+    const headerBanner = `
+      <div class="rounded-2xl border border-orange-200/80 dark:border-orange-900/70 bg-orange-50/60 dark:bg-orange-950/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div class="min-w-0 space-y-0.5">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="inline-flex items-center gap-1 text-xs font-extrabold text-orange-800 dark:text-orange-300">
+              <i data-lucide="flame" class="w-4 h-4"></i>
+              <span>PTT 股版近期 5 檔網友熱選標的</span>
+            </span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${
+              pttData?.is_live_ptt
+                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+            }">${pttData?.is_live_ptt ? "PTT 即時爬蟲" : "離線備援"}</span>
+            ${
+              pttData?.updated_at_display
+                ? `<span class="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">更新 ${escapeHtml(pttData.updated_at_display)}</span>`
+                : ""
+            }
+          </div>
+          <p class="text-[11px] text-zinc-600 dark:text-zinc-400">
+            ${escapeHtml(pttData?.source || "PTT 股版")} · ${escapeHtml(pttData?.estimation_note || "全數套用現行 100 分與 PE/DDM 保守雙估值估算")}
+          </p>
+        </div>
+        <button
+          type="button"
+          id="btn-stocks-refresh-ptt"
+          ${isRefreshingPtt ? "disabled" : ""}
+          class="shrink-0 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+        >
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5 ${isRefreshingPtt ? "animate-spin" : ""}"></i>
+          <span>${isRefreshingPtt ? "重爬估算中..." : "重新爬取 PTT"}</span>
+        </button>
+      </div>
+    `;
+
+    if (pttItems.length === 0) {
+      listWrap.innerHTML = `
+        <div class="space-y-3">
+          ${headerBanner}
+          <div class="rounded-2xl border border-amber-300/85 dark:border-amber-800/80 bg-amber-50/75 dark:bg-amber-950/30 p-5 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+            <i data-lucide="alert-circle" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"></i>
+            <div class="space-y-1">
+              <div class="font-bold">目前無法載入 PTT 股版標的清單</div>
+              <p class="text-xs text-amber-800/90 dark:text-amber-300/90 break-words">${escapeHtml(
+                pttError || "暫無可估算之 PTT 股版標的，請點擊右上角「重新爬取 PTT」。"
+              )}</p>
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      listWrap.innerHTML = `
+        <div class="space-y-3">
+          ${headerBanner}
+          ${pttItems
+            .map((item, idx) =>
+              renderStockCardHtml(item, {
+                badgeLabel: `P${item.ptt_rank || idx + 1}`,
+                showPttMeta: true,
+              })
+            )
+            .join("")}
+        </div>
+      `;
+    }
+
+    const refreshPttBtn = listWrap.querySelector("#btn-stocks-refresh-ptt");
+    if (refreshPttBtn) {
+      refreshPttBtn.addEventListener("click", () => loadPttTop5Data({ forceRefresh: true }));
+    }
+  } else if (activeTab === "favorites") {
     if (favoriteItems.length === 0) {
       listWrap.innerHTML = `
         <div class="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/40 p-8 text-center space-y-2">
@@ -952,9 +1168,10 @@ function applyQuotesToDom(eventPayload) {
 
   if (!currentContainer) return;
 
-  // 合併更新 Top 5、我的最愛與當前體檢卡記憶體物件
+  // 合併更新 Top 10、PTT 股版熱選 5 檔、我的最愛與當前體檢卡記憶體物件
   const allTracked = [
     ...(top5Data?.items || []),
+    ...(pttData?.items || []),
     ...favoriteItems,
     ...(analyzedStock?.summary ? [analyzedStock.summary] : []),
   ];
@@ -1015,6 +1232,25 @@ function applyQuotesToDom(eventPayload) {
         card.classList.add("stock-quote-flash");
       }
     });
+  }
+
+  // 同步更新總覽頁價值股息卡片的即時現價與殖利率
+  if (top5Data) {
+    window.dispatchEvent(
+      new CustomEvent("dashboard:widget-data", {
+        detail: {
+          id: "stocks",
+          data: {
+            items: (top5Data.items || []).slice(0, 3),
+            totalItems: (top5Data.items || []).length,
+            favoritesCount: favoriteItems.length || favoriteCodes.size,
+            sseState,
+            marketOpen: Boolean(sseMeta.market_open),
+            updatedAt: top5Data.updated_at_display || "",
+          },
+        },
+      })
+    );
   }
 }
 
@@ -1148,6 +1384,14 @@ export const StocksWidget = {
         };
       }
       this.render();
+      // 延遲 700ms 非阻塞背景預載 PTT 股版標的，優先將首屏連線通道讓給總覽即時新聞與氣象
+      if (!pttData && !isLoadingPtt) {
+        setTimeout(() => {
+          if (!pttData && !isLoadingPtt) {
+            loadPttTop5Data({ forceRefresh: false });
+          }
+        }, 700);
+      }
     } catch (err) {
       if (currentContainer) {
         currentContainer.innerHTML = `
@@ -1253,8 +1497,64 @@ export const StocksWidget = {
         </div>
 
         <div class="ui-card-body space-y-4">
-          <!-- 分頁切換 + 自訂搜尋列 -->
-          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <!-- 置頂醒目台股查詢與即時體檢 Search Dock -->
+          <div class="ui-search-dock space-y-3" data-search-theme="emerald">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="ui-search-dock-pill">
+                  <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                  <span>任意台股代碼／名稱即時體檢搜尋</span>
+                </span>
+                <span class="text-xs text-zinc-500 dark:text-zinc-400">支援 4 碼代碼或中文名稱，輸入後按 Enter 或點擊查詢</span>
+              </div>
+              <kbd class="ui-search-kbd" title="按 / 快速聚焦搜尋欄">/</kbd>
+            </div>
+
+            <div class="ui-search-shell">
+              <span class="ui-search-icon-badge">
+                <i data-lucide="search" class="w-4 h-4"></i>
+              </span>
+              <input
+                id="stocks-search-input"
+                data-module-search-input
+                type="search"
+                autocomplete="off"
+                value="${escapeHtml(searchQuery)}"
+                placeholder="輸入台股代碼或股名，如：2330、台積電、兆豐金、00878..."
+                class="ui-search-input"
+              />
+              <button
+                type="button"
+                id="btn-stocks-search-clear"
+                aria-label="清除查詢"
+                class="ui-search-clear-btn ${searchQuery ? "" : "hidden"}"
+              >
+                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                <span>清除</span>
+              </button>
+              <button
+                type="button"
+                id="btn-stocks-search-submit"
+                class="ui-search-action-btn"
+              >
+                <i data-lucide="search-check" class="w-3.5 h-3.5"></i>
+                <span class="hidden sm:inline">立即體檢</span>
+              </button>
+            </div>
+
+            <!-- 熱門台股快選 Chips -->
+            <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 market-chips-scroll">
+              <span class="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0 mr-0.5">熱門快查：</span>
+              ${quickChipsHtml}
+            </div>
+          </div>
+
+          <!-- 搜尋下拉結果區 & 單檔體檢區（緊接搜尋欄下方，立即看見結果） -->
+          <div id="stocks-search-results-list"></div>
+          <div id="stocks-analyzed-wrap"></div>
+
+          <!-- 分頁切換（每日精選 Top 10 / PTT 股版熱議 5 檔 / 我的最愛） -->
+          <div class="flex items-center justify-between gap-3 flex-wrap pt-1">
             <div class="seg-tabs" role="tablist" aria-label="股市檢視切換">
               <button
                 type="button"
@@ -1268,6 +1568,15 @@ export const StocksWidget = {
               <button
                 type="button"
                 role="tab"
+                data-stocks-tab="ptt"
+                class="seg-tab ${activeTab === "ptt" ? "active" : ""}"
+              >
+                <i data-lucide="flame" class="w-3.5 h-3.5 text-orange-500"></i>
+                <span>PTT 股版標的 (<span id="stocks-ptt-count">${(pttData?.items || []).length || 5}</span>)</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
                 data-stocks-tab="favorites"
                 class="seg-tab ${activeTab === "favorites" ? "active" : ""}"
               >
@@ -1275,40 +1584,9 @@ export const StocksWidget = {
                 <span>我的最愛 (<span id="stocks-fav-count">${favoriteCodes.size}</span>)</span>
               </button>
             </div>
-
-            <!-- 自訂代碼或名稱搜尋框 -->
-            <div class="relative flex-1 md:max-w-md">
-              <i data-lucide="search" class="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-              <input
-                id="stocks-search-input"
-                type="search"
-                autocomplete="off"
-                value="${escapeHtml(searchQuery)}"
-                placeholder="查詢台股代碼或名稱（如 2330、台積電、兆豐金）..."
-                class="w-full h-10 pl-9 pr-9 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-sm text-zinc-900 dark:text-zinc-100 focus:border-emerald-600 dark:focus:border-emerald-400 focus:outline-none transition-colors"
-              />
-              <button
-                type="button"
-                id="btn-stocks-search-clear"
-                aria-label="清除查詢"
-                class="${searchQuery ? "" : "hidden"} absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 flex items-center justify-center"
-              >
-                <i data-lucide="x" class="w-3.5 h-3.5"></i>
-              </button>
-            </div>
           </div>
 
-          <!-- 熱門台股快選 Chips -->
-          <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 market-chips-scroll">
-            <span class="text-[11px] font-semibold text-zinc-400 shrink-0 mr-0.5">快查：</span>
-            ${quickChipsHtml}
-          </div>
-
-          <!-- 搜尋下拉結果區 & 單檔體檢區（局部動態更新，不影響搜尋輸入焦點） -->
-          <div id="stocks-search-results-list"></div>
-          <div id="stocks-analyzed-wrap"></div>
-
-          <!-- 主清單（每日精選 Top 5 或 我的最愛） -->
+          <!-- 主清單（每日精選 Top 10 或 我的最愛） -->
           <div id="stocks-tab-content-wrap"></div>
         </div>
 
@@ -1343,12 +1621,31 @@ export const StocksWidget = {
         currentContainer.querySelectorAll("[data-stocks-tab]").forEach((b) => {
           b.classList.toggle("active", b.getAttribute("data-stocks-tab") === activeTab);
         });
+        if (activeTab === "ptt" && !pttData && !isLoadingPtt) {
+          loadPttTop5Data({ forceRefresh: false });
+          return;
+        }
         renderMainTabContent();
       });
     });
 
     const searchInput = currentContainer.querySelector("#stocks-search-input");
     const clearBtn = currentContainer.querySelector("#btn-stocks-search-clear");
+    const submitBtn = currentContainer.querySelector("#btn-stocks-search-submit");
+    const runSubmitSearch = () => {
+      const val = (searchInput?.value || "").trim();
+      if (!val) {
+        searchInput?.focus();
+        return;
+      }
+      if (/^[0-9A-Za-z]{4,6}$/.test(val)) {
+        analyzeAndShowStock(val);
+      } else if (searchResults.length > 0) {
+        analyzeAndShowStock(searchResults[0].code);
+      } else {
+        performStockSearch(val);
+      }
+    };
     if (searchInput) {
       searchInput.addEventListener("input", () => {
         const val = searchInput.value;
@@ -1361,22 +1658,20 @@ export const StocksWidget = {
       searchInput.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          const val = searchInput.value.trim();
-          if (!val) return;
-          if (/^[0-9A-Za-z]{4,6}$/.test(val)) {
-            analyzeAndShowStock(val);
-          } else if (searchResults.length > 0) {
-            analyzeAndShowStock(searchResults[0].code);
-          } else {
-            performStockSearch(val);
-          }
+          runSubmitSearch();
         }
       });
+    }
+    if (submitBtn) {
+      submitBtn.addEventListener("click", runSubmitSearch);
     }
 
     if (clearBtn) {
       clearBtn.addEventListener("click", () => {
-        if (searchInput) searchInput.value = "";
+        if (searchInput) {
+          searchInput.value = "";
+          searchInput.focus();
+        }
         clearBtn.classList.add("hidden");
         searchQuery = "";
         searchResults = [];
