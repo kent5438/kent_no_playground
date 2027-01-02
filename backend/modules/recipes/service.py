@@ -11,11 +11,13 @@ import copy
 import json
 import random
 import re
+import threading
 import urllib.request
 import uuid
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 
+from backend.core.cache import memory_cache
 from backend.core.config import Config
 from backend.core.database import get_db, cleanup_previous_days
 from backend.core.llm import call_llm_json, normalize_thinking_level
@@ -36,6 +38,11 @@ from backend.modules.recipes.meal_set_engine import (
 )
 from backend.modules.recipes.custom_recipe_engine import (
     parse_and_polish_custom_recipe,
+)
+from backend.modules.recipes.video_recipe_engine import (
+    detect_video_source,
+    decide_execution_strategy,
+    execute_video_recipe_generation,
 )
 
 SCHEDULE_SLOTS = ["06:00", "08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00"]
@@ -725,6 +732,18 @@ class RecipesModule(BaseModule):
             normalized["from_favorite"] = bool(raw.get("from_favorite"))
         if raw.get("is_custom"):
             normalized["is_custom"] = True
+        if raw.get("source_url"):
+            normalized["source_url"] = str(raw.get("source_url")).strip()
+        if raw.get("source_platform"):
+            normalized["source_platform"] = str(raw.get("source_platform")).strip()
+        if raw.get("source_author"):
+            normalized["source_author"] = str(raw.get("source_author")).strip()
+        if raw.get("video_title"):
+            normalized["video_title"] = str(raw.get("video_title")).strip()
+        if raw.get("execution_mode"):
+            normalized["execution_mode"] = str(raw.get("execution_mode")).strip()
+        if raw.get("execution_reason"):
+            normalized["execution_reason"] = str(raw.get("execution_reason")).strip()
         return normalized
 
     def get_dashboard_data(self, force_generate_new: bool = False) -> Dict[str, Any]:
@@ -783,6 +802,7 @@ class RecipesModule(BaseModule):
         custom_meal_sets = self.list_custom_meal_sets(limit=6)
         custom_batches = self.list_custom_batches(limit=8)
         user_ingredients = self.list_user_ingredients()
+        video_recipe_tasks = self.list_video_recipe_tasks(limit=8)
         latest_batch = batches[0] if batches else None
 
         return {
@@ -804,6 +824,7 @@ class RecipesModule(BaseModule):
             "user_ingredients": user_ingredients,
             "custom_batches": custom_batches,
             "latest_custom": custom_batches[0] if custom_batches else None,
+            "video_recipe_tasks": video_recipe_tasks,
             "llm_enabled": Config.has_valid_key(Config.LLM_API_KEY),
             "llm_model": Config.LLM_MODEL,
             "llm_thinking_level": normalize_thinking_level(Config.LLM_THINKING_LEVEL),
@@ -1112,6 +1133,373 @@ class RecipesModule(BaseModule):
                 "recipe": normalized,
                 "saved_at": now_iso,
             }
+
+    # ==========================================================
+    # 功能 1C：影片連結自動產出食譜（YouTube / Instagram）
+    # - 預設採用 Gemini 背景任務；可單純以 Gemini 對話完成時（如公開 YouTube）自動改用對話模式
+    # - 完成後自動整理為網站標準格式並自動加入「我的最愛」
+    # ==========================================================
+    @staticmethod
+    def _serialize_video_task_row(row: Any) -> Dict[str, Any]:
+        recipe_obj = None
+        if row["recipe_json"]:
+            try:
+                recipe_obj = json.loads(row["recipe_json"])
+            except Exception:
+                recipe_obj = None
+        meta_obj: Dict[str, Any] = {}
+        if row["result_meta_json"]:
+            try:
+                meta_obj = json.loads(row["result_meta_json"])
+            except Exception:
+                meta_obj = {}
+        return {
+            "task_id": row["task_id"],
+            "url": row["url"],
+            "platform": row["platform"],
+            "platform_label": meta_obj.get("platform_label") or (
+                "YouTube" if row["platform"] == "youtube" else ("Instagram" if row["platform"] == "instagram" else "食譜影片")
+            ),
+            "requested_mode": row["requested_mode"],
+            "resolved_mode": row["resolved_mode"],
+            "mode_reason": row["mode_reason"],
+            "status": row["status"],
+            "progress_message": row["progress_message"],
+            "gemini_interaction_id": row["gemini_interaction_id"],
+            "gemini_engine": row["gemini_engine"],
+            "servings": row["servings"],
+            "dish_type_hint": row["dish_type_hint"],
+            "auto_favorite": bool(row["auto_favorite"]),
+            "favorited": bool(row["favorited"]),
+            "recipe": recipe_obj,
+            "parsed": {
+                "ok": True,
+                "recipe": recipe_obj,
+                "auto_named": True,
+                "suggested_titles": meta_obj.get("suggested_titles") or ([recipe_obj["title"]] if recipe_obj else []),
+                "polished": True,
+                "polish_notes": meta_obj.get("polish_notes") or [],
+                "source": meta_obj.get("source") or row["gemini_engine"],
+                "resolved_mode": row["resolved_mode"],
+                "mode_reason": row["mode_reason"],
+                "platform": row["platform"],
+                "platform_label": meta_obj.get("platform_label") or row["platform"],
+                "auto_favorited": bool(row["favorited"]),
+            } if recipe_obj else None,
+            "error_message": row["error_message"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "finished_at": row["finished_at"],
+        }
+
+    def list_video_recipe_tasks(self, limit: int = 8) -> List[Dict[str, Any]]:
+        with get_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM video_recipe_tasks
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [self._serialize_video_task_row(r) for r in rows]
+
+    def get_video_recipe_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        tid = (task_id or "").strip()
+        if not tid:
+            return None
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT * FROM video_recipe_tasks WHERE task_id = ?",
+                (tid,),
+            ).fetchone()
+        return self._serialize_video_task_row(row) if row else None
+
+    def delete_video_recipe_task(self, task_id: str) -> Dict[str, Any]:
+        tid = (task_id or "").strip()
+        if not tid:
+            return {"ok": False, "error": "缺少 task_id"}
+        with get_db() as conn:
+            deleted = conn.execute(
+                "DELETE FROM video_recipe_tasks WHERE task_id = ?",
+                (tid,),
+            ).rowcount
+        memory_cache.delete_prefix("recipes_dashboard_")
+        return {"ok": deleted > 0, "deleted": deleted}
+
+    def _update_video_task_row(
+        self,
+        task_id: str,
+        *,
+        status: Optional[str] = None,
+        progress_message: Optional[str] = None,
+        gemini_interaction_id: Optional[str] = None,
+        gemini_engine: Optional[str] = None,
+        favorited: Optional[bool] = None,
+        recipe: Optional[Dict[str, Any]] = None,
+        result_meta: Optional[Dict[str, Any]] = None,
+        error_message: Optional[str] = None,
+        finished: bool = False,
+    ) -> None:
+        now_iso = datetime.now().isoformat()
+        sets = ["updated_at = ?"]
+        params: List[Any] = [now_iso]
+        if status is not None:
+            sets.append("status = ?")
+            params.append(status)
+        if progress_message is not None:
+            sets.append("progress_message = ?")
+            params.append(progress_message)
+        if gemini_interaction_id is not None:
+            sets.append("gemini_interaction_id = ?")
+            params.append(gemini_interaction_id)
+        if gemini_engine is not None:
+            sets.append("gemini_engine = ?")
+            params.append(gemini_engine)
+        if favorited is not None:
+            sets.append("favorited = ?")
+            params.append(1 if favorited else 0)
+        if recipe is not None:
+            sets.append("recipe_json = ?")
+            params.append(json.dumps(recipe, ensure_ascii=False))
+        if result_meta is not None:
+            sets.append("result_meta_json = ?")
+            params.append(json.dumps(result_meta, ensure_ascii=False))
+        if error_message is not None:
+            sets.append("error_message = ?")
+            params.append(error_message)
+        if finished:
+            sets.append("finished_at = ?")
+            params.append(now_iso)
+        params.append(task_id)
+        with get_db() as conn:
+            conn.execute(f"UPDATE video_recipe_tasks SET {', '.join(sets)} WHERE task_id = ?", params)
+
+    def _execute_and_finalize_video_task(
+        self,
+        *,
+        task_id: str,
+        source_info: Dict[str, Any],
+        resolved_mode: str,
+        mode_reason: str,
+        extra_notes: str,
+        servings: str,
+        dish_type_hint: str,
+        auto_favorite: bool,
+    ) -> Dict[str, Any]:
+        self._update_video_task_row(
+            task_id,
+            status="running",
+            progress_message="正在啟動影片食譜解析流程...",
+        )
+
+        def _on_progress(msg: str, interaction_id: Optional[str] = None, engine: Optional[str] = None):
+            self._update_video_task_row(
+                task_id,
+                status="running",
+                progress_message=msg,
+                gemini_interaction_id=interaction_id,
+                gemini_engine=engine,
+            )
+
+        try:
+            res = execute_video_recipe_generation(
+                source_info=source_info,
+                resolved_mode=resolved_mode,
+                mode_reason=mode_reason,
+                extra_notes=extra_notes,
+                servings=servings,
+                dish_type_hint=dish_type_hint,
+                normalize_recipe_fn=self._normalize_recipe,
+                on_progress=_on_progress,
+            )
+        except Exception as exc:
+            res = {"ok": False, "error": f"影片解析過程發生異常：{exc}"}
+
+        if not res.get("ok") or not res.get("recipe"):
+            err = str(res.get("error") or "無法從影片產出食譜")
+            self._update_video_task_row(
+                task_id,
+                status="failed",
+                progress_message="解析未完成",
+                error_message=err,
+                finished=True,
+            )
+            memory_cache.delete_prefix("recipes_dashboard_")
+            return {"ok": False, "error": err, "task": self.get_video_recipe_task(task_id)}
+
+        recipe = res["recipe"]
+        platform_label = source_info.get("platform_label") or "影片"
+        saved_fav = False
+        fav_result = None
+        if auto_favorite:
+            fav_source_label = f"影片自訂食譜 · {platform_label}"
+            fav_result = self.save_custom_recipe_to_favorites(recipe, source_label=fav_source_label)
+            saved_fav = bool(fav_result.get("ok"))
+            if saved_fav and fav_result.get("recipe"):
+                recipe = fav_result["recipe"]
+                res["recipe"] = recipe
+
+        res["auto_favorited"] = saved_fav
+        result_meta = {
+            "platform_label": platform_label,
+            "suggested_titles": res.get("suggested_titles") or [recipe["title"]],
+            "polish_notes": res.get("polish_notes") or [],
+            "source": res.get("source") or "",
+            "fav_updated": bool(fav_result.get("updated")) if isinstance(fav_result, dict) else False,
+        }
+        self._update_video_task_row(
+            task_id,
+            status="completed",
+            progress_message=(
+                f"已完成「{recipe['title']}」並自動加入我的最愛！"
+                if saved_fav
+                else f"已完成「{recipe['title']}」食譜整理！"
+            ),
+            gemini_engine=res.get("source") or "",
+            favorited=saved_fav,
+            recipe=recipe,
+            result_meta=result_meta,
+            error_message="",
+            finished=True,
+        )
+        # 僅保留最近 16 筆影片任務歷史，避免資料表無限膨脹
+        with get_db() as conn:
+            conn.execute(
+                """
+                DELETE FROM video_recipe_tasks
+                WHERE task_id NOT IN (
+                    SELECT task_id FROM video_recipe_tasks
+                    ORDER BY created_at DESC LIMIT 16
+                )
+                """
+            )
+        memory_cache.delete_prefix("recipes_dashboard_")
+        return {
+            "ok": True,
+            "task": self.get_video_recipe_task(task_id),
+            "parsed": res,
+            "favorited": saved_fav,
+            "fav_result": fav_result,
+        }
+
+    def start_video_recipe_import(
+        self,
+        *,
+        url: str,
+        extra_notes: str = "",
+        servings: str = "2 人份",
+        dish_type_hint: str = "auto",
+        execution_mode: str = "auto",
+        auto_favorite: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        從 YouTube / Instagram 連結自動產出食譜：
+        - 智慧決定採用「Gemini 背景任務 (非同步回傳 task_id)」或「Gemini 直接對話 (同步立即完成)」
+        - 完成後自動整理為網站格式並加入「我的最愛」
+        """
+        source_info = detect_video_source(url)
+        if not source_info.get("ok"):
+            return {"ok": False, "error": source_info.get("error") or "請輸入有效的影片連結"}
+
+        requested_mode = (execution_mode or "auto").strip().lower()
+        if requested_mode not in ("auto", "gemini_task", "gemini_chat"):
+            requested_mode = "auto"
+
+        servings_clean = (servings or "2 人份").strip() or "2 人份"
+        hint_clean = (dish_type_hint or "auto").strip().lower()
+        if hint_clean not in ("auto", "dish", "veg", "soup"):
+            hint_clean = "auto"
+
+        resolved_mode, mode_reason = decide_execution_strategy(
+            source_info,
+            requested_mode=requested_mode,
+            extra_notes=extra_notes,
+        )
+
+        task_id = f"vid-{uuid.uuid4().hex[:10]}"
+        now_iso = datetime.now().isoformat()
+        initial_meta = {"platform_label": source_info.get("platform_label", "影片")}
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO video_recipe_tasks (
+                    task_id, url, platform, requested_mode, resolved_mode, mode_reason,
+                    status, progress_message, gemini_interaction_id, gemini_engine,
+                    servings, dish_type_hint, extra_notes, auto_favorite, favorited,
+                    recipe_json, result_meta_json, error_message, created_at, updated_at, finished_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, 0, '', ?, '', ?, ?, '')
+                """,
+                (
+                    task_id,
+                    source_info["url"],
+                    source_info["platform"],
+                    requested_mode,
+                    resolved_mode,
+                    mode_reason,
+                    "queued" if resolved_mode == "gemini_task" else "running",
+                    (
+                        "已建立 Gemini 背景任務，準備深度解析影片內容..."
+                        if resolved_mode == "gemini_task"
+                        else "已啟動 Gemini 直接對話解析影片..."
+                    ),
+                    servings_clean,
+                    hint_clean,
+                    (extra_notes or "").strip(),
+                    1 if auto_favorite else 0,
+                    json.dumps(initial_meta, ensure_ascii=False),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+        memory_cache.delete_prefix("recipes_dashboard_")
+
+        if resolved_mode == "gemini_task":
+            worker = threading.Thread(
+                target=self._execute_and_finalize_video_task,
+                kwargs={
+                    "task_id": task_id,
+                    "source_info": source_info,
+                    "resolved_mode": resolved_mode,
+                    "mode_reason": mode_reason,
+                    "extra_notes": extra_notes,
+                    "servings": servings_clean,
+                    "dish_type_hint": hint_clean,
+                    "auto_favorite": bool(auto_favorite),
+                },
+                daemon=True,
+                name=f"video-recipe-{task_id}",
+            )
+            worker.start()
+            return {
+                "ok": True,
+                "async": True,
+                "task": self.get_video_recipe_task(task_id),
+            }
+
+        # Gemini 直接對話模式：立即同步執行並直接回傳標準食譜與最新儀表板資料
+        outcome = self._execute_and_finalize_video_task(
+            task_id=task_id,
+            source_info=source_info,
+            resolved_mode=resolved_mode,
+            mode_reason=mode_reason,
+            extra_notes=extra_notes,
+            servings=servings_clean,
+            dish_type_hint=hint_clean,
+            auto_favorite=bool(auto_favorite),
+        )
+        if not outcome.get("ok"):
+            return outcome
+
+        return {
+            "ok": True,
+            "async": False,
+            "task": outcome["task"],
+            "parsed": outcome["parsed"],
+            "favorited": outcome["favorited"],
+            "data": self.get_dashboard_data(force_generate_new=False),
+        }
 
     # ==========================================================
     # 功能 2：輸入食材產出食譜（支援 LLM AI + 本地智慧匹配與合成）

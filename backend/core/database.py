@@ -143,6 +143,33 @@ def init_db():
             )
         """)
 
+        # Module 3: Video-to-Recipe Gemini Tasks (YouTube / Instagram 影片串接產譜任務紀錄)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS video_recipe_tasks (
+                task_id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                platform TEXT NOT NULL DEFAULT 'web',
+                requested_mode TEXT NOT NULL DEFAULT 'auto',
+                resolved_mode TEXT NOT NULL DEFAULT 'gemini_task',
+                mode_reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'queued',
+                progress_message TEXT NOT NULL DEFAULT '',
+                gemini_interaction_id TEXT NOT NULL DEFAULT '',
+                gemini_engine TEXT NOT NULL DEFAULT '',
+                servings TEXT NOT NULL DEFAULT '2 人份',
+                dish_type_hint TEXT NOT NULL DEFAULT 'auto',
+                extra_notes TEXT NOT NULL DEFAULT '',
+                auto_favorite INTEGER NOT NULL DEFAULT 1,
+                favorited INTEGER NOT NULL DEFAULT 0,
+                recipe_json TEXT NOT NULL DEFAULT '',
+                result_meta_json TEXT NOT NULL DEFAULT '{}',
+                error_message TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL DEFAULT ''
+            )
+        """)
+
         # Schedule execution log
         cur.execute("""
             CREATE TABLE IF NOT EXISTS cron_logs (
