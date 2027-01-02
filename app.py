@@ -361,6 +361,29 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "favorite_meal_sets": fav_sets, "total": len(fav_sets)})
             return
 
+        # 模組 3：查詢影片自動產出食譜任務清單
+        if path == "/api/modules/recipes/custom-recipe/video-tasks":
+            try:
+                limit = max(1, min(20, int(query.get("limit", ["8"])[0])))
+            except Exception:
+                limit = 8
+            tasks = recipes_module.list_video_recipe_tasks(limit=limit)
+            self._send_json({"ok": True, "tasks": tasks, "total": len(tasks)})
+            return
+
+        # 模組 3：輪詢單筆影片產出食譜 Gemini 任務狀態（完成時同步附帶最新儀表板資料）
+        if path == "/api/modules/recipes/custom-recipe/video-tasks/status":
+            task_id = (query.get("task_id", [""])[0] or "").strip()
+            task = recipes_module.get_video_recipe_task(task_id)
+            if not task:
+                self._send_json({"ok": False, "error": "找不到指定的影片解析任務"}, status=404)
+                return
+            payload = {"ok": True, "task": task}
+            if task.get("status") in ("completed", "failed"):
+                payload["data"] = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json(payload)
+            return
+
         # 6. 模組 4：全方位智慧採買清單模組 API（無搜尋詞時套用 RAM 快取）
         if path == "/api/modules/shopping":
             q = query.get("q", [""])[0]
@@ -759,6 +782,31 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "imported": imported_res,
                 "data": data,
             })
+            return
+
+        # 模組 3：從 YouTube / Instagram 影片連結自動產出食譜（智慧選擇 Gemini 背景任務或直接對話，完成自動加入我的最愛）
+        if path == "/api/modules/recipes/custom-recipe/from-video":
+            res = recipes_module.start_video_recipe_import(
+                url=body.get("url", ""),
+                extra_notes=body.get("extra_notes", ""),
+                servings=body.get("servings", "2 人份"),
+                dish_type_hint=body.get("dish_type_hint", "auto"),
+                execution_mode=body.get("execution_mode", "auto"),
+                auto_favorite=bool(body.get("auto_favorite", True)),
+            )
+            if not res.get("ok"):
+                self._send_json(res, status=400)
+                return
+            status_code = 202 if res.get("async") else 200
+            self._send_json(res, status=status_code)
+            return
+
+        # 模組 3：刪除單筆影片產譜任務歷史紀錄
+        if path == "/api/modules/recipes/custom-recipe/video-tasks/delete":
+            task_id = (body.get("task_id") or "").strip()
+            res = recipes_module.delete_video_recipe_task(task_id)
+            data = recipes_module.get_dashboard_data(force_generate_new=False)
+            self._send_json({"ok": res.get("ok", False), "result": res, "data": data})
             return
 
         # 模組 3：依據使用者輸入的食材產出專屬食譜

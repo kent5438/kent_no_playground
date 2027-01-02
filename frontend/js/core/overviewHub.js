@@ -355,16 +355,18 @@ function renderNewsItemsHtml(items = [], activeFilter = "all") {
 }
 
 export class OverviewHub {
-  constructor({ container, onNavigate, onOpenSettings, onRefreshAqi, getSettings }) {
+  constructor({ container, onNavigate, onOpenSettings, onRefreshAqi, onRefreshWeatherAll, getSettings }) {
     this.container = container;
     this.onNavigate = onNavigate;
     this.onOpenSettings = onOpenSettings;
     this.onRefreshAqi = onRefreshAqi;
+    this.onRefreshWeatherAll = onRefreshWeatherAll;
     this.getSettings = getSettings;
 
     this.summaries = {
       weather: null,
       weatherAqiRefreshing: false,
+      weatherRefreshing: false,
       dining: null,
       recipes: null,
       shopping: null,
@@ -382,6 +384,7 @@ export class OverviewHub {
       locBadge: null,
       gpsBtn: null,
       weatherLoc: null,
+      weatherRefreshBtn: null,
       aqiBtn: null,
       newsBtn: null,
     };
@@ -394,11 +397,12 @@ export class OverviewHub {
 
   bindListeners() {
     window.addEventListener("dashboard:widget-data", (evt) => {
-      const { id, data, isAqiRefreshing } = evt.detail || {};
+      const { id, data, isAqiRefreshing, isWeatherRefreshing } = evt.detail || {};
       if (!id) return;
       this.summaries[id] = data;
       if (id === "weather") {
         this.summaries.weatherAqiRefreshing = Boolean(isAqiRefreshing);
+        this.summaries.weatherRefreshing = Boolean(isWeatherRefreshing);
       }
       this.updateMobileShoppingBadge();
       this.scheduleUpdate();
@@ -611,16 +615,30 @@ export class OverviewHub {
           <div class="pointer-events-none absolute -right-14 -top-14 w-56 h-56 rounded-full bg-sky-400/15 blur-3xl"></div>
           <div class="pointer-events-none absolute -left-10 -bottom-16 w-48 h-48 rounded-full bg-teal-400/10 blur-3xl"></div>
 
+          <!-- 最外層頂部列：地點膠囊 + 全部同步按鈕 -->
+          <div class="relative flex items-center justify-between gap-2 mb-3">
+            <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-sky-100 min-w-0">
+              <span data-hub="weather-loc-icon-wrap" class="inline-flex items-center justify-center shrink-0"></span>
+              <span data-hub="weather-location" class="truncate max-w-[190px] sm:max-w-[260px]"></span>
+            </div>
+
+            <button
+              type="button"
+              id="btn-overview-refresh-weather"
+              class="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold text-white backdrop-blur-sm transition-colors cursor-pointer"
+              title="全部同步最新氣象預報與空氣品質"
+              aria-label="全部同步最新氣象預報與空氣品質"
+            >
+              <span data-hub="weather-refresh-icon-wrap" class="inline-flex items-center justify-center"></span>
+              <span data-hub="weather-refresh-label">全部同步</span>
+            </button>
+          </div>
+
           <div class="relative grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-center">
             <!-- 左側：天氣概覽 -->
             <div class="lg:col-span-7 flex items-center justify-between gap-4">
               <div class="min-w-0">
-                <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-sky-100">
-                  <span data-hub="weather-loc-icon-wrap" class="inline-flex items-center justify-center"></span>
-                  <span data-hub="weather-location" class="truncate max-w-[220px]"></span>
-                </div>
-
-                <div class="mt-3 flex items-baseline gap-3">
+                <div class="flex items-baseline gap-3">
                   <span data-hub="weather-temp" class="text-5xl sm:text-6xl font-extrabold tracking-tight tabular-nums leading-none">--°</span>
                   <div class="min-w-0">
                     <div data-hub="weather-condition" class="text-sm sm:text-base font-bold text-white truncate">讀取即時天氣...</div>
@@ -848,6 +866,7 @@ export class OverviewHub {
     this.refs.openSettingsBtn = this.container.querySelector("#btn-overview-open-settings");
     this.refs.switchHomeBtn = this.container.querySelector("#btn-overview-switch-home");
     this.refs.gpsBtn = this.container.querySelector("#btn-overview-gps");
+    this.refs.weatherRefreshBtn = this.container.querySelector("#btn-overview-refresh-weather");
     this.refs.aqiRefreshBtn = this.container.querySelector("#btn-overview-refresh-aqi");
     this.refs.newsRefreshBtn = this.container.querySelector("#btn-overview-refresh-news");
     this.refs.newsFilterBtns = Array.from(this.container.querySelectorAll("[data-news-filter]"));
@@ -982,8 +1001,26 @@ export class OverviewHub {
         : "每次開啟自動即時重抓"
     );
 
+    const isWeatherSyncing = Boolean(this.summaries.weatherRefreshing);
+    if (this.refs.weatherRefreshBtn) {
+      this.refs.weatherRefreshBtn.disabled = isWeatherSyncing;
+    }
+    if (
+      this.syncDynamicIcon(
+        "weatherRefreshBtn",
+        this.refs["weather-refresh-icon-wrap"],
+        isWeatherSyncing ? "refreshing" : "idle",
+        `<i data-lucide="${isWeatherSyncing ? "loader-2" : "refresh-cw"}" class="w-3.5 h-3.5 ${
+          isWeatherSyncing ? "animate-spin" : ""
+        }"></i>`
+      )
+    ) {
+      needsIconRefresh = true;
+    }
+    setTextIfChanged(this.refs["weather-refresh-label"], isWeatherSyncing ? "同步中..." : "全部同步");
+
     if (this.refs.aqiRefreshBtn) {
-      this.refs.aqiRefreshBtn.disabled = Boolean(this.summaries.weatherAqiRefreshing);
+      this.refs.aqiRefreshBtn.disabled = Boolean(this.summaries.weatherAqiRefreshing) || isWeatherSyncing;
     }
     if (
       this.syncDynamicIcon(
@@ -1295,13 +1332,14 @@ export class OverviewHub {
   bindEvents() {
     this.container.querySelectorAll("[data-overview-nav]").forEach((el) => {
       el.addEventListener("click", (e) => {
-        if (e.target.closest("#btn-overview-refresh-aqi")) return;
+        if (e.target.closest("#btn-overview-refresh-aqi, #btn-overview-refresh-weather")) return;
         const target = el.getAttribute("data-overview-nav");
         if (target && this.onNavigate) {
           this.onNavigate(target);
         }
       });
       el.addEventListener("keydown", (e) => {
+        if (e.target.closest("#btn-overview-refresh-aqi, #btn-overview-refresh-weather")) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           const target = el.getAttribute("data-overview-nav");
@@ -1311,6 +1349,15 @@ export class OverviewHub {
         }
       });
     });
+
+    if (this.refs.weatherRefreshBtn) {
+      this.refs.weatherRefreshBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (this.onRefreshWeatherAll) {
+          await this.onRefreshWeatherAll();
+        }
+      });
+    }
 
     if (this.refs.aqiRefreshBtn) {
       this.refs.aqiRefreshBtn.addEventListener("click", async (e) => {

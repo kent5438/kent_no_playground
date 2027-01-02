@@ -27,20 +27,71 @@ let favoriteSearchQuery = "";
 let favoriteFilterType = "all"; // 'all' | 'meal_sets' | 'custom' | 'dishes' | 'soups'
 let historySearchQuery = "";
 
-// 自訂食譜填寫、自動判斷菜名、流程修飾與採買匯入狀態
+// 自訂食譜填寫、影片連結自動產譜、自動判斷菜名、流程修飾與採買匯入狀態
+let customRecipeSubMode = "video"; // 'video' | 'text'
+let videoUrlDraft = "";
+let videoExtraNotesDraft = "";
+let videoExecutionMode = "auto"; // 'auto' | 'gemini_task' | 'gemini_chat'
+let videoAutoFavorite = true;
+let isSubmittingVideoRecipe = false;
+let activeVideoTask = null;
+let videoTaskPollTimer = null;
+
 let customRecipeTitleDraft = "";
 let customRecipeIngredientsDraft = "";
 let customRecipeRawDraft = "";
 let customRecipeServingsDraft = "2 人份";
 let customRecipeDishTypeHint = "auto"; // 'auto' | 'dish' | 'veg' | 'soup'
 let customRecipePolishEnabled = true;
-let customRecipeParsed = null; // { recipe, auto_named, suggested_titles, polished, polish_notes, source }
+let customRecipeParsed = null; // { recipe, auto_named, suggested_titles, polished, polish_notes, source, auto_favorited, resolved_mode, mode_reason }
 let customRecipeCheckedIngs = new Set();
 let customRecipeIncludeSeasonings = false;
 let customRecipeShopLocation = "";
 let customRecipeShopUrgency = "urgent";
 let isParsingCustomRecipe = false;
 let isSavingCustomRecipe = false;
+
+function detectClientVideoHint(urlText, requestedMode = "auto", extraNotes = "") {
+  const raw = String(urlText || "").trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  let platform = "web";
+  let platformLabel = "食譜網頁／影片";
+  if (lower.includes("youtube.com/shorts/")) {
+    platform = "youtube";
+    platformLabel = "YouTube Shorts";
+  } else if (lower.includes("youtube.com") || lower.includes("youtu.be")) {
+    platform = "youtube";
+    platformLabel = "YouTube 影片";
+  } else if (lower.includes("instagram.com/reel") || lower.includes("instagr.am/reel")) {
+    platform = "instagram";
+    platformLabel = "Instagram Reels";
+  } else if (lower.includes("instagram.com") || lower.includes("instagr.am")) {
+    platform = "instagram";
+    platformLabel = "Instagram 貼文";
+  }
+
+  const notesLen = String(extraNotes || "").trim().length;
+  let resolved = "gemini_task";
+  let summary = "預設 Gemini 背景任務深度解析";
+  if (requestedMode === "gemini_task") {
+    resolved = "gemini_task";
+    summary = "指定使用 Gemini 背景任務執行";
+  } else if (requestedMode === "gemini_chat") {
+    resolved = "gemini_chat";
+    summary = "指定使用 Gemini 直接對話執行";
+  } else if (platform === "youtube") {
+    resolved = "gemini_chat";
+    summary = "智慧判斷：YouTube 支援原生讀片，改用 Gemini 直接對話";
+  } else if (notesLen >= 50) {
+    resolved = "gemini_chat";
+    summary = "智慧判斷：已附完整文案，改用 Gemini 直接對話";
+  } else {
+    resolved = "gemini_task";
+    summary = "智慧判斷：預設以 Gemini 背景任務檢索並產出食譜";
+  }
+  return { platform, platformLabel, resolved, summary };
+}
 
 const CUSTOM_RECIPE_EXAMPLES = [
   {
@@ -151,6 +202,7 @@ export const RecipesWidget = {
     const res = await fetch("/api/modules/recipes");
     recipesData = await res.json();
     this.pruneDeletedSelectedFavorites();
+    this.syncActiveVideoTaskFromDashboard();
     this.render();
   },
 
@@ -435,7 +487,176 @@ export const RecipesWidget = {
     }
   },
 
+  stopVideoTaskPolling() {
+    if (videoTaskPollTimer) {
+      clearTimeout(videoTaskPollTimer);
+      videoTaskPollTimer = null;
+    }
+  },
+
+  syncActiveVideoTaskFromDashboard() {
+    const tasks = recipesData?.video_recipe_tasks || [];
+    const running = tasks.find((t) => t.status === "queued" || t.status === "running");
+    if (running) {
+      activeVideoTask = running;
+      if (!videoTaskPollTimer) {
+        this.startVideoTaskPolling(running.task_id);
+      }
+    }
+  },
+
+  startVideoTaskPolling(taskId) {
+    this.stopVideoTaskPolling();
+    if (!taskId) return;
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `/api/modules/recipes/custom-recipe/video-tasks/status?task_id=${encodeURIComponent(taskId)}`
+        );
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.ok || !json.task) {
+          this.stopVideoTaskPolling();
+          return;
+        }
+        activeVideoTask = json.task;
+        if (json.data) {
+          recipesData = json.data;
+        }
+        if (json.task.status === "completed") {
+          this.stopVideoTaskPolling();
+          if (json.task.parsed && json.task.parsed.recipe) {
+            customRecipeParsed = json.task.parsed;
+            customRecipeCheckedIngs = new Set(
+              (json.task.parsed.recipe.ingredients || []).map((_, idx) => idx)
+            );
+          }
+          this.render();
+          const recTitle = json.task.recipe?.title || "影片食譜";
+          showToast(
+            json.task.favorited
+              ? `🎬 Gemini 背景任務完成！「${recTitle}」已整理並自動加入我的最愛 ❤️`
+              : `🎬 Gemini 背景任務完成！已整理「${recTitle}」食譜`,
+            5000
+          );
+          return;
+        }
+        if (json.task.status === "failed") {
+          this.stopVideoTaskPolling();
+          this.render();
+          showToast(json.task.error_message || "影片解析任務失敗，請再試一次", 6000);
+          return;
+        }
+        this.render();
+        videoTaskPollTimer = setTimeout(poll, 2500);
+      } catch {
+        videoTaskPollTimer = setTimeout(poll, 3500);
+      }
+    };
+    videoTaskPollTimer = setTimeout(poll, 2000);
+  },
+
+  async submitVideoRecipeImport() {
+    const urlStr = String(videoUrlDraft || "").trim();
+    if (!urlStr) {
+      showToast("請先貼上 YouTube 或 Instagram 影片連結");
+      return false;
+    }
+    isSubmittingVideoRecipe = true;
+    activeVideoTask = null;
+    this.stopVideoTaskPolling();
+    this.render();
+    try {
+      const res = await fetch("/api/modules/recipes/custom-recipe/from-video", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: urlStr,
+          extra_notes: videoExtraNotesDraft,
+          servings: customRecipeServingsDraft,
+          dish_type_hint: customRecipeDishTypeHint,
+          execution_mode: videoExecutionMode,
+          auto_favorite: videoAutoFavorite,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      isSubmittingVideoRecipe = false;
+      if (res.status === 404) {
+        this.render();
+        showToast(
+          "找不到影片產譜 API（後端服務需重啟載入新版程式，請執行 docker restart kent-no-playground）",
+          6000
+        );
+        return false;
+      }
+      if (!res.ok || !json.ok) {
+        if (json.task) activeVideoTask = json.task;
+        this.render();
+        showToast(json.error || "解析影片連結失敗，請確認連結後再試", 6000);
+        return false;
+      }
+
+      activeVideoTask = json.task || null;
+      if (json.async && json.task?.task_id) {
+        // Gemini 背景任務模式：立即顯示進度並開始輪詢
+        await this.loadData();
+        activeVideoTask = json.task;
+        this.startVideoTaskPolling(json.task.task_id);
+        this.render();
+        showToast("🤖 已啟動 Gemini 背景任務，完成後將自動整理並加入我的最愛！");
+        return true;
+      }
+
+      // Gemini 直接對話模式：已同步完成並自動加入最愛
+      if (json.data) {
+        recipesData = json.data;
+      }
+      if (json.parsed && json.parsed.recipe) {
+        customRecipeParsed = json.parsed;
+        customRecipeCheckedIngs = new Set(
+          (json.parsed.recipe.ingredients || []).map((_, idx) => idx)
+        );
+      }
+      this.render();
+      const title = json.parsed?.recipe?.title || "影片食譜";
+      showToast(
+        json.favorited
+          ? `⚡ 已透過 Gemini 對話產出「${title}」並自動加入我的最愛 ❤️`
+          : `⚡ 已透過 Gemini 對話產出「${title}」食譜！`,
+        5000
+      );
+      return true;
+    } catch {
+      isSubmittingVideoRecipe = false;
+      this.render();
+      showToast("解析影片連結時發生連線異常，請稍後再試");
+      return false;
+    }
+  },
+
+  async deleteVideoRecipeTask(taskId) {
+    if (!taskId) return;
+    const res = await fetch("/api/modules/recipes/custom-recipe/video-tasks/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: taskId }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (json.ok) {
+      if (activeVideoTask?.task_id === taskId) {
+        this.stopVideoTaskPolling();
+        activeVideoTask = null;
+      }
+      if (json.data) recipesData = json.data;
+      this.render();
+      showToast("已刪除該筆影片任務紀錄");
+    }
+  },
+
   resetCustomRecipeEditor() {
+    videoUrlDraft = "";
+    videoExtraNotesDraft = "";
+    activeVideoTask = null;
+    this.stopVideoTaskPolling();
     customRecipeTitleDraft = "";
     customRecipeIngredientsDraft = "";
     customRecipeRawDraft = "";
@@ -460,13 +681,20 @@ export const RecipesWidget = {
       .map((i) => `${i.name}${i.amount && i.amount !== "適量" ? ` ${i.amount}` : ""}`)
       .join("、");
     customRecipeRawDraft = (cloned.steps || []).map((s, idx) => `${idx + 1}. ${s}`).join("\n");
+    if (cloned.source_url) {
+      videoUrlDraft = cloned.source_url;
+      customRecipeSubMode = "video";
+    } else {
+      customRecipeSubMode = "text";
+    }
     customRecipeParsed = {
       recipe: cloned,
       auto_named: false,
       suggested_titles: [cloned.title].filter(Boolean),
       polished: false,
       polish_notes: ["已載入此食譜至自訂編輯器，可微調菜名、食材或步驟後再次儲存或加入採買清單"],
-      source: "載入既有收藏食譜",
+      source: cloned.source_url ? "載入既有影片收藏食譜" : "載入既有收藏食譜",
+      auto_favorited: this.isFavorited(cloned),
     };
     customRecipeCheckedIngs = new Set((cloned.ingredients || []).map((_, idx) => idx));
     activeTab = "custom_recipe";
@@ -531,7 +759,7 @@ export const RecipesWidget = {
 
   async saveCustomRecipe({ addToShopping = false } = {}) {
     if (!customRecipeParsed?.recipe) {
-      showToast("請先點擊「自動判斷菜名與整理食譜」");
+      showToast("請先透過影片連結產出或整理食譜");
       return false;
     }
     const recipe = customRecipeParsed.recipe;
@@ -545,6 +773,16 @@ export const RecipesWidget = {
       showToast("請至少勾選一項要加入採買清單的食材");
       return false;
     }
+
+    const platformLabel =
+      recipe.source_platform === "youtube"
+        ? "YouTube"
+        : recipe.source_platform === "instagram"
+        ? "Instagram"
+        : recipe.source_url
+        ? "影片"
+        : "";
+    const saveSourceLabel = platformLabel ? `影片自訂食譜 · ${platformLabel}` : "自訂食譜";
 
     isSavingCustomRecipe = true;
     this.render();
@@ -561,7 +799,7 @@ export const RecipesWidget = {
             steps: (recipe.steps || []).filter((s) => String(s || "").trim()),
             is_custom: true,
           },
-          source_label: "自訂食譜",
+          source_label: saveSourceLabel,
           add_to_shopping: addToShopping,
           selected_ingredients: selectedIngs,
           include_seasonings: customRecipeIncludeSeasonings,
@@ -829,6 +1067,23 @@ export const RecipesWidget = {
               ${
                 recipe.is_custom || String(sourceLabel || "").includes("自訂")
                   ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 dark:bg-orange-950 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800">✍️ 自訂</span>`
+                  : ""
+              }
+              ${
+                recipe.source_url
+                  ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      recipe.source_platform === "youtube"
+                        ? "bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 border border-red-200/80 dark:border-red-800"
+                        : recipe.source_platform === "instagram"
+                        ? "bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-200/80 dark:border-fuchsia-800"
+                        : "bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800"
+                    }">${
+                      recipe.source_platform === "youtube"
+                        ? "▶ YouTube"
+                        : recipe.source_platform === "instagram"
+                        ? "📸 IG 影片"
+                        : "🎬 影片"
+                    }</span>`
                   : ""
               }
               <span class="px-2 py-0.5 rounded-full text-[11px] font-medium ${categoryBadgeClass}">${escapeHtml(recipe.category || (isSoup ? "家常湯品" : "家常菜"))}</span>
@@ -1784,23 +2039,86 @@ export const RecipesWidget = {
         )
         .join("");
 
+      const sourcePlatformName =
+        rec.source_platform === "youtube"
+          ? "YouTube 影片"
+          : rec.source_platform === "instagram"
+          ? "Instagram 影片"
+          : rec.source_url
+          ? "影片來源"
+          : "";
+      const modeBadgeHtml =
+        customRecipeParsed.resolved_mode === "gemini_chat"
+          ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300">⚡ Gemini 直接對話</span>`
+          : customRecipeParsed.resolved_mode === "gemini_task"
+          ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300">🤖 Gemini 背景任務</span>`
+          : "";
+
+      const autoFavBannerHtml = customRecipeParsed.auto_favorited
+        ? `
+          <div class="rounded-xl bg-rose-50/90 dark:bg-rose-950/35 border border-rose-200/90 dark:border-rose-900/70 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+              <i data-lucide="heart" class="w-4 h-4 fill-current shrink-0"></i>
+              <span>已整理成網站格式並自動加入「我的最愛」！您可在下方微調內容或直接匯入採買清單。</span>
+            </div>
+            <button type="button" class="ui-btn-secondary !h-7 !text-xs !border-rose-300 dark:!border-rose-800 !text-rose-700 dark:!text-rose-300" data-recipe-tab="favorites">
+              前往我的最愛
+            </button>
+          </div>
+        `
+        : "";
+
+      const videoOriginBarHtml = rec.source_url
+        ? `
+          <div class="flex items-center justify-between gap-2 flex-wrap rounded-xl bg-zinc-50 dark:bg-zinc-950/70 border border-zinc-200/80 dark:border-zinc-800 px-3 py-2 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+              <i data-lucide="video" class="w-3.5 h-3.5 text-orange-500 shrink-0"></i>
+              <span class="font-semibold text-zinc-700 dark:text-zinc-200 shrink-0">${escapeHtml(sourcePlatformName)}</span>
+              ${
+                rec.video_title || rec.source_author
+                  ? `<span class="text-zinc-500 dark:text-zinc-400 truncate">${escapeHtml(
+                      [rec.video_title, rec.source_author ? `by ${rec.source_author}` : ""].filter(Boolean).join(" · ")
+                    )}</span>`
+                  : `<span class="text-zinc-400 truncate">${escapeHtml(rec.source_url)}</span>`
+              }
+            </div>
+            <a
+              href="${escapeHtml(rec.source_url)}"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400 font-semibold hover:underline shrink-0"
+            >
+              <span>開啟原始影片</span>
+              <i data-lucide="external-link" class="w-3 h-3"></i>
+            </a>
+          </div>
+        `
+        : "";
+
       previewHtml = `
         <div class="rounded-2xl border-2 border-orange-300/80 dark:border-orange-800/80 bg-white dark:bg-zinc-900/95 p-4 sm:p-5 space-y-4 shadow-sm">
+          ${autoFavBannerHtml}
           <!-- 智慧解析完成標頭 -->
           <div class="flex items-start justify-between gap-3 flex-wrap pb-3 border-b border-zinc-200/80 dark:border-zinc-800">
             <div class="space-y-1 min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-orange-100 dark:bg-orange-950 text-orange-800 dark:text-orange-300">
                   <i data-lucide="sparkles" class="w-3 h-3"></i>
-                  <span>${customRecipeParsed.auto_named ? "已自動判斷菜名" : "已整理自訂食譜"}</span>
+                  <span>${rec.source_url ? "影片食譜整理完成" : customRecipeParsed.auto_named ? "已自動判斷菜名" : "已整理自訂食譜"}</span>
                 </span>
+                ${modeBadgeHtml}
                 ${
                   customRecipeParsed.polished
-                    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">流程已修飾</span>`
+                    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">網站標準格式</span>`
                     : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">保留原稿流程</span>`
                 }
                 <span class="text-[11px] text-zinc-400">${escapeHtml(customRecipeParsed.source || "")}</span>
               </div>
+              ${
+                customRecipeParsed.mode_reason
+                  ? `<div class="text-[11px] text-zinc-500 dark:text-zinc-400">${escapeHtml(customRecipeParsed.mode_reason)}</div>`
+                  : ""
+              }
               ${
                 polishNotes.length
                   ? `<ul class="text-xs text-zinc-600 dark:text-zinc-300 space-y-0.5 pt-0.5">
@@ -1810,6 +2128,7 @@ export const RecipesWidget = {
               }
             </div>
           </div>
+          ${videoOriginBarHtml}
 
           <!-- 菜名、分類與基本屬性微調 -->
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
@@ -1967,99 +2286,387 @@ export const RecipesWidget = {
       `;
     }
 
-    return `
-      <div class="space-y-4">
-        <form id="custom-recipe-parse-form" class="rounded-2xl border border-orange-200/80 dark:border-orange-900/70 bg-orange-50/35 dark:bg-orange-950/15 p-4 space-y-3.5">
-          <div class="flex items-start justify-between gap-2 flex-wrap">
-            <div>
-              <h3 class="text-sm font-bold text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5">
-                <i data-lucide="pen-line" class="w-4 h-4 text-orange-600 dark:text-orange-400"></i>
-                <span>填入自己的食譜筆記，自動判斷菜名並整理流程</span>
-              </h3>
-              <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                可直接貼上隨手筆記或 LINE／影片文字，系統會自動判斷菜名、萃取食材（方便加入採買清單），並視需要幫您修飾料理步驟！
-              </p>
-            </div>
-            <div class="flex items-center gap-1.5 flex-wrap">
-              ${exampleBtnsHtml}
-            </div>
-          </div>
+    const videoTasks = recipesData?.video_recipe_tasks || [];
+    const liveHint = detectClientVideoHint(videoUrlDraft, videoExecutionMode, videoExtraNotesDraft);
+    const activeTask =
+      activeVideoTask ||
+      videoTasks.find((t) => t.status === "queued" || t.status === "running") ||
+      null;
+    const isTaskRunning = activeTask && (activeTask.status === "queued" || activeTask.status === "running");
 
-          <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
-            <div class="sm:col-span-5">
-              <label for="input-custom-recipe-title" class="form-label">菜名（選填，留空將自動判斷）</label>
-              <input
-                type="text"
-                id="input-custom-recipe-title"
-                class="ui-input"
-                value="${escapeHtml(customRecipeTitleDraft)}"
-                placeholder="留空由系統自動命名..."
-              />
-            </div>
-            <div class="sm:col-span-4">
-              <label for="select-custom-recipe-type" class="form-label">料理類型</label>
-              <select id="select-custom-recipe-type" class="ui-input !text-xs">
-                ${typeOptions
-                  .map(
-                    (o) => `<option value="${o.value}" ${o.value === customRecipeDishTypeHint ? "selected" : ""}>${escapeHtml(o.label)}</option>`
-                  )
-                  .join("")}
-              </select>
-            </div>
-            <div class="sm:col-span-3">
-              <label for="select-custom-recipe-servings" class="form-label">份量</label>
-              <select id="select-custom-recipe-servings" class="ui-input !text-xs">
-                ${servingOptions
-                  .map((s) => `<option value="${escapeHtml(s)}" ${s === customRecipeServingsDraft ? "selected" : ""}>${escapeHtml(s)}</option>`)
-                  .join("")}
-              </select>
-            </div>
-          </div>
+    const modeOptions = [
+      { value: "auto", label: "🧠 智慧判斷（預設任務；YouTube 改對話）" },
+      { value: "gemini_task", label: "🤖 預設 Gemini 背景任務（Agent／長影片）" },
+      { value: "gemini_chat", label: "⚡ Gemini 直接對話（快速單輪多模態）" },
+    ];
 
+    const liveHintHtml = liveHint
+      ? `
+        <div class="rounded-xl px-3 py-2 text-xs flex items-center justify-between gap-2 flex-wrap border ${
+          liveHint.resolved === "gemini_chat"
+            ? "bg-sky-50/80 dark:bg-sky-950/30 border-sky-200/80 dark:border-sky-900/70 text-sky-800 dark:text-sky-200"
+            : "bg-violet-50/80 dark:bg-violet-950/30 border-violet-200/80 dark:border-violet-900/70 text-violet-800 dark:text-violet-200"
+        }">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/80 dark:bg-zinc-900/80 border border-current/20 shrink-0">
+              ${escapeHtml(liveHint.platformLabel)}
+            </span>
+            <span class="truncate">${escapeHtml(liveHint.summary)}</span>
+          </div>
+          <span class="text-[11px] font-semibold shrink-0">
+            ${liveHint.resolved === "gemini_chat" ? "⚡ 單純 Gemini 對話" : "🤖 Gemini 背景任務"}
+          </span>
+        </div>
+      `
+      : "";
+
+    const activeTaskCardHtml =
+      activeTask && (isTaskRunning || activeTask.status === "failed")
+        ? `
+          <div class="rounded-2xl border p-4 space-y-2 ${
+            isTaskRunning
+              ? "border-violet-300/90 dark:border-violet-800 bg-violet-50/60 dark:bg-violet-950/25"
+              : "border-rose-300/90 dark:border-rose-800 bg-rose-50/60 dark:bg-rose-950/25"
+          }">
+            <div class="flex items-start justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2">
+                <i data-lucide="${isTaskRunning ? "loader-2" : "alert-circle"}" class="w-4 h-4 ${
+            isTaskRunning ? "animate-spin text-violet-600 dark:text-violet-400" : "text-rose-600 dark:text-rose-400"
+          } shrink-0"></i>
+                <span class="text-xs font-bold ${
+                  isTaskRunning ? "text-violet-900 dark:text-violet-200" : "text-rose-800 dark:text-rose-200"
+                }">
+                  ${
+                    isTaskRunning
+                      ? `${activeTask.resolved_mode === "gemini_chat" ? "Gemini 直接對話解析中" : "Gemini 背景任務執行中"}（${escapeHtml(activeTask.platform_label || activeTask.platform)}）`
+                      : `影片解析未完成（${escapeHtml(activeTask.platform_label || activeTask.platform)}）`
+                  }
+                </span>
+              </div>
+              <span class="text-[11px] text-zinc-500 dark:text-zinc-400">${escapeHtml(activeTask.gemini_engine || "")}</span>
+            </div>
+            <div class="text-xs ${
+              isTaskRunning ? "text-violet-800 dark:text-violet-300" : "text-rose-700 dark:text-rose-300"
+            } leading-relaxed">
+              ${escapeHtml(isTaskRunning ? activeTask.progress_message || "正在解析影片內容..." : activeTask.error_message || "解析失敗")}
+            </div>
+            ${
+              activeTask.mode_reason
+                ? `<div class="text-[11px] text-zinc-500 dark:text-zinc-400">執行策略：${escapeHtml(activeTask.mode_reason)}</div>`
+                : ""
+            }
+          </div>
+        `
+        : "";
+
+    const recentTasksHtml = videoTasks.length
+      ? `
+        <div class="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/40 p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+              <i data-lucide="history" class="w-3.5 h-3.5 text-orange-500"></i>
+              <span>近期影片產譜任務 (${videoTasks.length})</span>
+            </span>
+            <span class="text-[11px] text-zinc-400">點擊已完成項目可載入編輯</span>
+          </div>
+          <div class="space-y-1.5">
+            ${videoTasks
+              .slice(0, 6)
+              .map((t) => {
+                const isDone = t.status === "completed" && t.recipe;
+                const isRun = t.status === "queued" || t.status === "running";
+                const statusPill = isDone
+                  ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">${t.favorited ? "❤️ 已入最愛" : "完成"}</span>`
+                  : isRun
+                  ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300">執行中</span>`
+                  : `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300">未完成</span>`;
+                const modePill =
+                  t.resolved_mode === "gemini_chat"
+                    ? `<span class="text-[10px] text-sky-600 dark:text-sky-400 font-semibold">⚡ 對話</span>`
+                    : `<span class="text-[10px] text-violet-600 dark:text-violet-400 font-semibold">🤖 任務</span>`;
+                const displayTitle = t.recipe?.title || t.url;
+                return `
+                  <div class="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/70 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-xs">
+                    <button
+                      type="button"
+                      class="flex items-center gap-2 min-w-0 flex-1 text-left ${isDone ? "cursor-pointer hover:text-orange-600 dark:hover:text-orange-400" : "cursor-default"}"
+                      ${isDone ? `data-load-video-task="${escapeHtml(t.task_id)}"` : ""}
+                    >
+                      ${statusPill}
+                      ${modePill}
+                      <span class="font-semibold truncate">${escapeHtml(displayTitle)}</span>
+                      <span class="text-[10px] text-zinc-400 shrink-0 hidden sm:inline">${escapeHtml(formatDateTimeShort(t.created_at))}</span>
+                    </button>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <a
+                        href="${escapeHtml(t.url)}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="icon-btn !w-7 !h-7 text-zinc-400 hover:text-orange-600"
+                        title="開啟原始影片連結"
+                      >
+                        <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+                      </a>
+                      <button
+                        type="button"
+                        class="icon-btn !w-7 !h-7 text-zinc-400 hover:text-rose-600"
+                        data-delete-video-task="${escapeHtml(t.task_id)}"
+                        title="刪除這筆任務紀錄"
+                      >
+                        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                      </button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `
+      : "";
+
+    const videoFormHtml = `
+      <form id="custom-video-recipe-form" class="rounded-2xl border border-violet-200/90 dark:border-violet-900/70 bg-gradient-to-br from-violet-50/50 via-orange-50/30 to-white dark:from-violet-950/25 dark:via-orange-950/15 dark:to-zinc-900/70 p-4 space-y-3.5">
+        <div class="flex items-start justify-between gap-2 flex-wrap">
           <div>
-            <label for="input-custom-recipe-ings" class="form-label">所需食材（選填，寫在下方食譜內文也會自動萃取）</label>
+            <h3 class="text-sm font-bold text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5">
+              <i data-lucide="video" class="w-4 h-4 text-violet-600 dark:text-violet-400"></i>
+              <span>貼上 YouTube / Instagram 影片連結，自動產出食譜並收藏</span>
+            </h3>
+            <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+              預設採用 <strong>Gemini 背景任務</strong> 執行；若判斷可單純用 <strong>Gemini 對話</strong> 完成（如 YouTube 公開影片直接看片），將自動改用對話模式加速完成，並自動整理為網站格式且加入「我的最愛」！
+            </p>
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <label for="input-video-recipe-url" class="form-label">影片連結（YouTube / Shorts / Instagram Reels / 貼文）</label>
+          <div class="flex items-center gap-2">
             <input
               type="text"
-              id="input-custom-recipe-ings"
-              class="ui-input"
-              value="${escapeHtml(customRecipeIngredientsDraft)}"
-              placeholder="例如：松阪豬 220g、青蔥 4 支、蒜頭 3 瓣（可留空直接貼在下方）"
-            />
-          </div>
-
-          <div>
-            <label for="textarea-custom-recipe-raw" class="form-label">食譜做法或完整筆記</label>
-            <textarea
-              id="textarea-custom-recipe-raw"
-              rows="5"
-              class="ui-input !h-auto !py-2.5 leading-relaxed resize-y"
-              placeholder="直接輸入或貼上您的食譜，例如：&#10;雞腿肉切塊先煎到雞皮金黃，放杏鮑菇跟薑片炒香，加麻油、醬油膏、米酒、冰糖收汁，最後拌入九層塔起鍋..."
+              id="input-video-recipe-url"
+              class="ui-input flex-1"
+              value="${escapeHtml(videoUrlDraft)}"
+              placeholder="貼上 https://www.youtube.com/watch?v=... 或 https://www.instagram.com/reel/..."
               required
-            >${escapeHtml(customRecipeRawDraft)}</textarea>
-          </div>
-
-          <div class="pt-2 border-t border-orange-200/60 dark:border-orange-900/50 flex items-center justify-between gap-3 flex-wrap">
-            <label class="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                id="chk-custom-recipe-polish"
-                class="w-4 h-4 rounded accent-orange-600"
-                ${customRecipePolishEnabled ? "checked" : ""}
-              />
-              <span>自動幫我修飾與優化食譜流程（整理順序、補齊備料與火候建議）</span>
-            </label>
-
+            />
             <button
-              type="submit"
-              id="btn-parse-custom-recipe"
-              class="ui-btn-primary !h-10 !px-4"
-              ${isParsingCustomRecipe ? "disabled" : ""}
+              type="button"
+              id="btn-paste-video-url"
+              class="ui-btn-secondary !h-10 !px-3 shrink-0"
+              title="從剪貼簿貼上連結"
             >
-              <i data-lucide="${isParsingCustomRecipe ? "loader-2" : "wand-sparkles"}" class="w-4 h-4 ${isParsingCustomRecipe ? "animate-spin" : ""}"></i>
-              <span>${isParsingCustomRecipe ? "智慧分析與整理中..." : "自動判斷菜名與整理食譜"}</span>
+              <i data-lucide="clipboard-paste" class="w-4 h-4"></i>
+              <span class="hidden sm:inline">貼上</span>
             </button>
           </div>
-        </form>
+          <div id="video-url-live-hint">${liveHintHtml}</div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div class="sm:col-span-6">
+            <label for="select-video-exec-mode" class="form-label">Gemini 執行方式</label>
+            <select id="select-video-exec-mode" class="ui-input !text-xs">
+              ${modeOptions
+                .map(
+                  (m) =>
+                    `<option value="${m.value}" ${m.value === videoExecutionMode ? "selected" : ""}>${escapeHtml(m.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="sm:col-span-3">
+            <label for="select-video-recipe-type" class="form-label">料理類型</label>
+            <select id="select-video-recipe-type" class="ui-input !text-xs">
+              ${typeOptions
+                .map(
+                  (o) =>
+                    `<option value="${o.value}" ${o.value === customRecipeDishTypeHint ? "selected" : ""}>${escapeHtml(o.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="sm:col-span-3">
+            <label for="select-video-recipe-servings" class="form-label">目標份量</label>
+            <select id="select-video-recipe-servings" class="ui-input !text-xs">
+              ${servingOptions
+                .map(
+                  (s) =>
+                    `<option value="${escapeHtml(s)}" ${s === customRecipeServingsDraft ? "selected" : ""}>${escapeHtml(s)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label for="textarea-video-extra-notes" class="form-label">補充貼文文案／備註（選填；若 IG 為私人帳號或僅想補強份量可貼在此）</label>
+          <textarea
+            id="textarea-video-extra-notes"
+            rows="2"
+            class="ui-input !h-auto !py-2 text-xs leading-relaxed resize-y"
+            placeholder="可留空。若為私人 IG 貼文或有想特別註記的口味調整（如少鹽、不吃辣），可直接貼上..."
+          >${escapeHtml(videoExtraNotesDraft)}</textarea>
+        </div>
+
+        <div class="pt-2 border-t border-violet-200/60 dark:border-violet-900/50 flex items-center justify-between gap-3 flex-wrap">
+          <label class="inline-flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              id="chk-video-auto-favorite"
+              class="w-4 h-4 rounded accent-rose-600"
+              ${videoAutoFavorite ? "checked" : ""}
+            />
+            <span>整理成網站食譜格式後，自動加入「我的最愛」❤️</span>
+          </label>
+
+          <button
+            type="submit"
+            id="btn-submit-video-recipe"
+            class="ui-btn-primary !h-10 !px-4"
+            ${isSubmittingVideoRecipe || isTaskRunning ? "disabled" : ""}
+          >
+            <i data-lucide="${isSubmittingVideoRecipe || isTaskRunning ? "loader-2" : "sparkles"}" class="w-4 h-4 ${isSubmittingVideoRecipe || isTaskRunning ? "animate-spin" : ""}"></i>
+            <span>${
+              isSubmittingVideoRecipe
+                ? "正在呼叫 Gemini 解析影片..."
+                : isTaskRunning
+                ? "Gemini 背景任務執行中..."
+                : "自動產出食譜並加入最愛"
+            }</span>
+          </button>
+        </div>
+      </form>
+      ${activeTaskCardHtml}
+      ${recentTasksHtml}
+    `;
+
+    const textFormHtml = `
+      <form id="custom-recipe-parse-form" class="rounded-2xl border border-orange-200/80 dark:border-orange-900/70 bg-orange-50/35 dark:bg-orange-950/15 p-4 space-y-3.5">
+        <div class="flex items-start justify-between gap-2 flex-wrap">
+          <div>
+            <h3 class="text-sm font-bold text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5">
+              <i data-lucide="pen-line" class="w-4 h-4 text-orange-600 dark:text-orange-400"></i>
+              <span>填入自己的食譜筆記，自動判斷菜名並整理流程</span>
+            </h3>
+            <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+              可直接貼上隨手筆記或 LINE／影片文字，系統會自動判斷菜名、萃取食材（方便加入採買清單），並視需要幫您修飾料理步驟！
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            ${exampleBtnsHtml}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div class="sm:col-span-5">
+            <label for="input-custom-recipe-title" class="form-label">菜名（選填，留空將自動判斷）</label>
+            <input
+              type="text"
+              id="input-custom-recipe-title"
+              class="ui-input"
+              value="${escapeHtml(customRecipeTitleDraft)}"
+              placeholder="留空由系統自動命名..."
+            />
+          </div>
+          <div class="sm:col-span-4">
+            <label for="select-custom-recipe-type" class="form-label">料理類型</label>
+            <select id="select-custom-recipe-type" class="ui-input !text-xs">
+              ${typeOptions
+                .map(
+                  (o) => `<option value="${o.value}" ${o.value === customRecipeDishTypeHint ? "selected" : ""}>${escapeHtml(o.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="sm:col-span-3">
+            <label for="select-custom-recipe-servings" class="form-label">份量</label>
+            <select id="select-custom-recipe-servings" class="ui-input !text-xs">
+              ${servingOptions
+                .map((s) => `<option value="${escapeHtml(s)}" ${s === customRecipeServingsDraft ? "selected" : ""}>${escapeHtml(s)}</option>`)
+                .join("")}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label for="input-custom-recipe-ings" class="form-label">所需食材（選填，寫在下方食譜內文也會自動萃取）</label>
+          <input
+            type="text"
+            id="input-custom-recipe-ings"
+            class="ui-input"
+            value="${escapeHtml(customRecipeIngredientsDraft)}"
+            placeholder="例如：松阪豬 220g、青蔥 4 支、蒜頭 3 瓣（可留空直接貼在下方）"
+          />
+        </div>
+
+        <div>
+          <label for="textarea-custom-recipe-raw" class="form-label">食譜做法或完整筆記</label>
+          <textarea
+            id="textarea-custom-recipe-raw"
+            rows="5"
+            class="ui-input !h-auto !py-2.5 leading-relaxed resize-y"
+            placeholder="直接輸入或貼上您的食譜，例如：&#10;雞腿肉切塊先煎到雞皮金黃，放杏鮑菇跟薑片炒香，加麻油、醬油膏、米酒、冰糖收汁，最後拌入九層塔起鍋..."
+            required
+          >${escapeHtml(customRecipeRawDraft)}</textarea>
+        </div>
+
+        <div class="pt-2 border-t border-orange-200/60 dark:border-orange-900/50 flex items-center justify-between gap-3 flex-wrap">
+          <label class="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              id="chk-custom-recipe-polish"
+              class="w-4 h-4 rounded accent-orange-600"
+              ${customRecipePolishEnabled ? "checked" : ""}
+            />
+            <span>自動幫我修飾與優化食譜流程（整理順序、補齊備料與火候建議）</span>
+          </label>
+
+          <button
+            type="submit"
+            id="btn-parse-custom-recipe"
+            class="ui-btn-primary !h-10 !px-4"
+            ${isParsingCustomRecipe ? "disabled" : ""}
+          >
+            <i data-lucide="${isParsingCustomRecipe ? "loader-2" : "wand-sparkles"}" class="w-4 h-4 ${isParsingCustomRecipe ? "animate-spin" : ""}"></i>
+            <span>${isParsingCustomRecipe ? "智慧分析與整理中..." : "自動判斷菜名與整理食譜"}</span>
+          </button>
+        </div>
+      </form>
+    `;
+
+    return `
+      <div class="space-y-4">
+        <!-- 子模式切換：影片連結自動產譜 / 文字筆記整理 -->
+        <div class="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            data-custom-submode="video"
+            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              customRecipeSubMode === "video"
+                ? "bg-violet-600 text-white border-violet-600 shadow-sm"
+                : "bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-violet-400"
+            }"
+          >
+            <i data-lucide="video" class="w-3.5 h-3.5"></i>
+            <span>影片連結產譜（YouTube / IG）</span>
+            ${isTaskRunning ? `<span class="w-2 h-2 rounded-full bg-amber-300 animate-pulse"></span>` : ""}
+          </button>
+          <button
+            type="button"
+            data-custom-submode="text"
+            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              customRecipeSubMode === "text"
+                ? "bg-orange-600 text-white border-orange-600 shadow-sm"
+                : "bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-orange-400"
+            }"
+          >
+            <i data-lucide="pen-line" class="w-3.5 h-3.5"></i>
+            <span>文字筆記整理</span>
+          </button>
+        </div>
+
+        ${customRecipeSubMode === "video" ? videoFormHtml : textFormHtml}
 
         ${previewHtml}
       </div>
@@ -2732,7 +3339,113 @@ export const RecipesWidget = {
       });
     });
 
-    // 自訂食譜：表單與預覽互動綁定
+    // 自訂食譜：子模式切換（影片連結產譜 / 文字筆記整理）與表單互動綁定
+    currentContainer.querySelectorAll("[data-custom-submode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-custom-submode");
+        if (mode === "video" || mode === "text") {
+          customRecipeSubMode = mode;
+          this.render();
+        }
+      });
+    });
+
+    const updateLiveVideoHintDom = () => {
+      const box = currentContainer.querySelector("#video-url-live-hint");
+      if (!box) return;
+      const hint = detectClientVideoHint(videoUrlDraft, videoExecutionMode, videoExtraNotesDraft);
+      if (!hint) {
+        box.innerHTML = "";
+        return;
+      }
+      const cls =
+        hint.resolved === "gemini_chat"
+          ? "bg-sky-50/80 dark:bg-sky-950/30 border-sky-200/80 dark:border-sky-900/70 text-sky-800 dark:text-sky-200"
+          : "bg-violet-50/80 dark:bg-violet-950/30 border-violet-200/80 dark:border-violet-900/70 text-violet-800 dark:text-violet-200";
+      box.innerHTML = `
+        <div class="rounded-xl px-3 py-2 text-xs flex items-center justify-between gap-2 flex-wrap border ${cls}">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/80 dark:bg-zinc-900/80 border border-current/20 shrink-0">
+              ${escapeHtml(hint.platformLabel)}
+            </span>
+            <span class="truncate">${escapeHtml(hint.summary)}</span>
+          </div>
+          <span class="text-[11px] font-semibold shrink-0">
+            ${hint.resolved === "gemini_chat" ? "⚡ 單純 Gemini 對話" : "🤖 Gemini 背景任務"}
+          </span>
+        </div>
+      `;
+    };
+
+    const videoUrlIn = currentContainer.querySelector("#input-video-recipe-url");
+    const videoModeSel = currentContainer.querySelector("#select-video-exec-mode");
+    const videoTypeSel = currentContainer.querySelector("#select-video-recipe-type");
+    const videoServSel = currentContainer.querySelector("#select-video-recipe-servings");
+    const videoNotesArea = currentContainer.querySelector("#textarea-video-extra-notes");
+    const videoAutoFavChk = currentContainer.querySelector("#chk-video-auto-favorite");
+
+    videoUrlIn?.addEventListener("input", () => {
+      videoUrlDraft = videoUrlIn.value;
+      updateLiveVideoHintDom();
+    });
+    videoModeSel?.addEventListener("change", () => {
+      videoExecutionMode = videoModeSel.value;
+      updateLiveVideoHintDom();
+    });
+    videoTypeSel?.addEventListener("change", () => (customRecipeDishTypeHint = videoTypeSel.value));
+    videoServSel?.addEventListener("change", () => (customRecipeServingsDraft = videoServSel.value));
+    videoNotesArea?.addEventListener("input", () => {
+      videoExtraNotesDraft = videoNotesArea.value;
+      updateLiveVideoHintDom();
+    });
+    videoAutoFavChk?.addEventListener("change", () => (videoAutoFavorite = videoAutoFavChk.checked));
+
+    currentContainer.querySelector("#btn-paste-video-url")?.addEventListener("click", async () => {
+      try {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          const clip = await navigator.clipboard.readText();
+          if (clip && clip.trim()) {
+            videoUrlDraft = clip.trim();
+            if (videoUrlIn) videoUrlIn.value = videoUrlDraft;
+            updateLiveVideoHintDom();
+            showToast("已貼上影片連結");
+            return;
+          }
+        }
+        showToast("剪貼簿沒有文字，請直接於輸入框貼上連結");
+      } catch {
+        showToast("瀏覽器限制剪貼簿讀取，請直接按 Ctrl+V / 長按貼上");
+      }
+    });
+
+    currentContainer.querySelector("#custom-video-recipe-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await this.submitVideoRecipeImport();
+    });
+
+    currentContainer.querySelectorAll("[data-load-video-task]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tid = btn.getAttribute("data-load-video-task");
+        const task = (recipesData?.video_recipe_tasks || []).find((t) => t.task_id === tid);
+        if (!task || !task.parsed || !task.parsed.recipe) return;
+        customRecipeParsed = JSON.parse(JSON.stringify(task.parsed));
+        customRecipeCheckedIngs = new Set(
+          (customRecipeParsed.recipe.ingredients || []).map((_, idx) => idx)
+        );
+        videoUrlDraft = task.url || videoUrlDraft;
+        this.render();
+        showToast(`已載入影片食譜「${customRecipeParsed.recipe.title}」`);
+      });
+    });
+
+    currentContainer.querySelectorAll("[data-delete-video-task]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const tid = btn.getAttribute("data-delete-video-task");
+        await this.deleteVideoRecipeTask(tid);
+      });
+    });
+
     currentContainer.querySelector("#btn-custom-reset-form")?.addEventListener("click", () => {
       this.resetCustomRecipeEditor();
     });
@@ -3575,6 +4288,50 @@ export const RecipesWidget = {
       )
       .join("");
 
+    const videoSourceBannerHtml = recipe.source_url
+      ? `
+        <div class="rounded-xl bg-violet-50/80 dark:bg-violet-950/35 border border-violet-200/80 dark:border-violet-900/70 px-4 py-2.5 text-xs flex items-center justify-between gap-3 flex-wrap">
+          <div class="flex items-center gap-2 min-w-0 text-violet-900 dark:text-violet-200">
+            <i data-lucide="video" class="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0"></i>
+            <div class="min-w-0">
+              <div class="font-bold flex items-center gap-1.5 flex-wrap">
+                <span>${
+                  recipe.source_platform === "youtube"
+                    ? "YouTube 影片食譜"
+                    : recipe.source_platform === "instagram"
+                    ? "Instagram 影片食譜"
+                    : "影片來源食譜"
+                }</span>
+                ${
+                  recipe.execution_mode === "gemini_chat"
+                    ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300">⚡ Gemini 對話</span>`
+                    : recipe.execution_mode === "gemini_task"
+                    ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-violet-100 dark:bg-violet-900 text-violet-700 dark:text-violet-300">🤖 Gemini 任務</span>`
+                    : ""
+                }
+              </div>
+              ${
+                recipe.video_title || recipe.source_author
+                  ? `<div class="text-[11px] text-zinc-600 dark:text-zinc-400 truncate">${escapeHtml(
+                      [recipe.video_title, recipe.source_author ? `by ${recipe.source_author}` : ""].filter(Boolean).join(" · ")
+                    )}</div>`
+                  : ""
+              }
+            </div>
+          </div>
+          <a
+            href="${escapeHtml(recipe.source_url)}"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="ui-btn-secondary !h-8 !text-xs !border-violet-300 dark:!border-violet-800 !text-violet-700 dark:!text-violet-300 shrink-0"
+          >
+            <span>開啟原始影片</span>
+            <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+          </a>
+        </div>
+      `
+      : "";
+
     const matchedBannerHtml =
       recipe.matched_ingredients && recipe.matched_ingredients.length
         ? `
@@ -3587,6 +4344,7 @@ export const RecipesWidget = {
 
     const modalBody = document.getElementById("recipe-modal-body");
     modalBody.innerHTML = `
+      ${videoSourceBannerHtml}
       ${matchedBannerHtml}
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
         <div class="rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 p-3">
