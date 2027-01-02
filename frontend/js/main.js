@@ -587,6 +587,9 @@ async function bootstrap() {
     onRefreshAqi: async () => {
       await WeatherWidget.refreshAirQuality({ silent: false });
     },
+    onRefreshWeatherAll: async () => {
+      await WeatherWidget.refreshAll({ silent: false });
+    },
     getSettings: () => globalContext.settings,
   });
   overviewHub.render();

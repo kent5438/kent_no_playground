@@ -16,6 +16,7 @@ let currentContext = null;
 let activeView = "hourly"; // 'hourly' | 'weekly'
 let weatherData = null;
 let isAqiRefreshing = false;
+let isWeatherRefreshing = false;
 let isLocating = false;
 let locationListenerBound = false;
 let savedHourlyScrollLeft = 0;
@@ -30,6 +31,7 @@ function emitWeatherSummary() {
         id: "weather",
         data: weatherData,
         isAqiRefreshing,
+        isWeatherRefreshing,
       },
     })
   );
@@ -68,7 +70,29 @@ export const WeatherWidget = {
   },
 
   async refresh() {
-    await this.loadData(true);
+    await this.refreshAll({ silent: true });
+  },
+
+  /** 強制同步最新氣象預報與空氣品質（可供總覽頁與天氣詳細頁共用） */
+  async refreshAll({ silent = false } = {}) {
+    if (isWeatherRefreshing) return;
+    isWeatherRefreshing = true;
+    this.render();
+    emitWeatherSummary();
+    try {
+      await this.loadData(true);
+      if (!silent && weatherData?.location?.full_name) {
+        showToast(`已全部同步 ${weatherData.location.full_name} 最新氣象與空氣品質`);
+      }
+    } catch {
+      if (!silent) {
+        showToast("同步氣象與空氣品質失敗，請稍後再試");
+      }
+    } finally {
+      isWeatherRefreshing = false;
+      this.render();
+      emitWeatherSummary();
+    }
   },
 
   async loadData(forceRefresh = false) {
@@ -283,9 +307,9 @@ export const WeatherWidget = {
                   </select>
                 `
             }
-            <button type="button" class="ui-btn-secondary !h-9 !px-3 !text-xs" id="btn-weather-refresh" title="重新整理氣象與空品">
-              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-              <span class="hidden sm:inline">全部更新</span>
+            <button type="button" class="ui-btn-secondary !h-9 !px-3 !text-xs" id="btn-weather-refresh" title="全部同步最新氣象與空品" ${isWeatherRefreshing ? "disabled" : ""}>
+              <i data-lucide="${isWeatherRefreshing ? "loader-2" : "refresh-cw"}" class="w-3.5 h-3.5 ${isWeatherRefreshing ? "animate-spin" : ""}"></i>
+              <span class="hidden sm:inline">${isWeatherRefreshing ? "同步中..." : "全部同步"}</span>
             </button>
           </div>
         </div>
@@ -633,11 +657,7 @@ export const WeatherWidget = {
     const refreshBtn = currentContainer.querySelector("#btn-weather-refresh");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", async () => {
-        refreshBtn.disabled = true;
-        refreshBtn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>更新中</span>`;
-        refreshIcons();
-        await this.loadData(true);
-        showToast(`已更新 ${weatherData.location.full_name} 最新氣象與空氣品質`);
+        await this.refreshAll({ silent: false });
       });
     }
 
